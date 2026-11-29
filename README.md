@@ -5,7 +5,6 @@
 > 当前状态（2026-10-28）：**P3.9 已完成一次新的端到端运行验收**；完整事件天 10-29 的 Gate 为
 > `pass_with_limitations`，V-01 521/521/0，V-02 显示迟到数据导致的非零差异（p95 7.69%，最大 97.69%）。
 > Kafka/Redis/SeaweedFS、Spark、Mock Generator 和 Airflow 均已通过容器运行验证。
-> Data Agent 已进入架构 brainstorm，尚未开始工程实现。
 
 ## 从这里开始
 
