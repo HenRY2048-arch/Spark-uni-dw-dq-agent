@@ -2,11 +2,10 @@
 
 一个个人练手项目：用模拟生成器提供**带因果链的行为流 + 归因真值**，搭一套**批为真值、流为近似**的内容社区数仓；后续 data agent 作为独立消费者接入。
 
-> 当前状态：数仓与 Gate v2 实现已完成；2026-11-19 已重新生成
-> `baseline-20261119-094625-20261119-094813`，Kafka/Redis/SeaweedFS/Airflow 正在运行。
-> Trino 475 已登记 30 张 Delta 表，可作为只读 DBeaver 查询面；Gate v2 运行验收仍待执行。
-> Aegis 的 CRT Gate 诊断链路已完成一次真实验证；Data Agent 已完成架构决策并实现
-> `crt-agent/` 机械基础层，核心契约、State、Skills 和主 pipeline 尚未实现。
+> 当前状态（2026-10-28）：**P3.9 已完成一次新的端到端运行验收**；完整事件天 10-29 的 Gate 为
+> `pass_with_limitations`，V-01 521/521/0，V-02 显示迟到数据导致的非零差异（p95 7.69%，最大 97.69%）。
+> Kafka/Redis/SeaweedFS、Spark、Mock Generator 和 Airflow 均已通过容器运行验证。
+> Data Agent 已进入架构 brainstorm，尚未开始工程实现。
 
 ## 从这里开始
 
