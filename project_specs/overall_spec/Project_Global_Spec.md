@@ -1,9 +1,12 @@
 # 内容社区实时数仓 —— 项目全局规约（框架级）
 
-> 版本：v2 ｜ 状态：**框架已定；口径已冻结；P3.1–P3.8 已完成（10-18 验收带限制）**
+> **文档类型：Reference / Architecture。** 定义定位、业务模型和框架约束；不是教程或运行手册。
+>
+> 版本：v2.1 ｜ 状态：**框架与口径已冻结；P3.1–P3.9 已完成运行验收**
 > 日期：2026-10-16 ｜ 性质：个人非商业练手项目
 >
 > 2026-10-20 事实回写：调度器＝**Airflow**；生成器已入库（`RealTime/`）；契约 v2 已冻结。
+> 2026-11-16 状态回写：P3.9 已形成新基线；验收数字见 `Acceptance_History.md`。
 
 ## 0. 本文的地位与粒度
 
@@ -25,6 +28,7 @@
 **消费者**：
 
 - **创作者中心**（主看板）—— **批侧**，天/周尺度、要全量、可回溯；
+- **Data Agent**——独立只读诊断服务，读取 Gate、运行状态、血缘、语义和受控 Probe；
 - **推荐信号**（可选，未定）—— 若做，属**流侧**，秒/分尺度、短时效。
 
 > 取舍原则：**不做应用层**。业务真实性由模拟数据源脚本承担，而非自建 Web 应用。
@@ -88,11 +92,12 @@
 
 ### 4.2 一致性契约（核心难点，也是价值所在）
 
-- **两种一致性模型**：流给"早期可见的近似"，批给"最终正确"；迟到数据被 watermark 丢掉后，**由批补回**——批是流的正确性兜底。
-- **同一份逻辑、两种实现**：流侧是带 watermark 的增量，批侧是全量窗口；**流侧实际是批侧的近似子集**（会话类流侧做不准，只能靠批）。
+- **两种一致性模型**：流给"早期可见的近似"，批给"最终正确"；流侧未及时处理或仍会变化的迟到数据，**由批补回**——批是流的正确性兜底。
+- **同一份逻辑、两种实现**：目标语义一致，但当前 Tier0 不是 Spark 状态化 watermark 流水线；它按 micro-batch 触发，以本批最大事件时间作为 anchor，重算最近 24 小时 ODS。**micro-batch 边界不是完整业务窗口**，流窗口完成条件必须显式定义。
 - **同一张表、两个写入者**：流持续追加，批必须能**幂等重写已写分区**（Delta `replaceWhere`/`MERGE`），并明确"谁覆盖谁、何时结算"。
 - **两套调度模型**：流常驻、批触发；调度器已定 **Airflow**（`LocalExecutor + Postgres`，2026-10-20）。
 - **必须约束**：批作业要能**按窗口重跑**（因归因窗口 + 迟到数据）。
+- **质量时间切片**：批侧完整 Gate 以事件日 `dt` 为权威审核单元；流指标按各自事件时间窗口检查；micro-batch 只形成运行健康与输入覆盖证据。
 
 ### 4.3 存储
 
@@ -197,7 +202,10 @@
 | 新增 | `project_specs/overall_spec/Metric_Definitions.md`（**指标口径文档**，替代旧指标体系） |
 | 新增 | `project_specs/overall_spec/Warehouse_Design.md`（**数仓 T 层设计**：批流切片/总线矩阵/目录契约/代码结构） |
 | 新增 | `project_specs/overall_spec/Warehouse_Tables.md`（**逐表字段与 DDL** + Tier0 热度参数） |
-| 新增 | `project_specs/overall_spec/Deployment_And_Operations.md`（**组件落点 / runbook / 调试 / 验收**） |
+| 新增 | `project_specs/overall_spec/Deployment_And_Operations.md`（**组件命令参考与排错索引**） |
+| 新增 | `project_specs/overall_spec/Acceptance_History.md`（**验收证据与限制**） |
+| 新增 | `project_specs/overall_spec/History_And_Decisions.md`（**决策与变更历史**） |
+| 新增 | `project_specs/README.md`（**文档导航与职责边界**） |
 | 新增 | `project_specs/mock_generator/samples/SCHEMA.md`（样本 CSV / JSONL 字段字典） |
 | 已集结 | 生成器侧文档收束为唯一正本 `project_specs/mock_generator/Mock_Source_Spec.md`；旧 mock 三件套已归档 |
 | 已重写 | `README.md`（2026-10-20 入口页） |

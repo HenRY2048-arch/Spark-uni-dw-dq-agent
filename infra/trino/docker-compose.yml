@@ -1,0 +1,74 @@
+# CRT 查询面：Trino 475 + Hive Metastore 3（Derby）。
+#
+# 启动入口：
+#   bash infra/trino/up.sh
+#
+# 设计边界：
+#   1. 不移动、不复制 Delta 数据；Trino 直接读取现有 SeaweedFS 中的 crt-lake。
+#   2. Hive Metastore 只保存表名、Schema 和 Delta location，不保存业务数据。
+#   3. Derby 只供这个单实例 Metastore 使用，持久化在 hive-metastore-state volume。
+name: crt-trino
+
+services:
+  hive-metastore:
+    image: bitsondatadev/hive-metastore:latest
+    container_name: crt-hive-metastore
+    restart: unless-stopped
+    user: "0:0"
+    entrypoint: ["/bin/bash", "/opt/crt/trino/hms-entrypoint.sh"]
+    environment:
+      HADOOP_CLIENT_OPTS: "-Xms128m -Xmx512m"
+    volumes:
+      - ./hive/metastore-site.xml:/opt/apache-hive-metastore-3.0.0-bin/conf/metastore-site.xml:ro
+      - ./hive/core-site.xml:/opt/hadoop-3.2.0/etc/hadoop/core-site.xml:ro
+      - ./hms-entrypoint.sh:/opt/crt/trino/hms-entrypoint.sh:ro
+      - hive-metastore-state:/opt/crt/trino/state
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 9083"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    mem_limit: 768m
+    networks:
+      - query
+      - lake
+
+  trino:
+    image: trinodb/trino:475
+    container_name: crt-trino
+    restart: unless-stopped
+    depends_on:
+      hive-metastore:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./etc/config.properties:/etc/trino/config.properties:ro
+      - ./etc/jvm.config:/etc/trino/jvm.config:ro
+      - ./etc/log.properties:/etc/trino/log.properties:ro
+      - ./etc/node.properties:/etc/trino/node.properties:ro
+      - ./etc/access-control.properties:/etc/trino/access-control.properties:ro
+      - ./etc/access-rules.json:/etc/trino/access-rules.json:ro
+      - ./etc/catalog/delta_lake.properties:/etc/trino/catalog/delta_lake.properties:ro
+    healthcheck:
+      test: ["CMD", "/usr/lib/trino/bin/health-check"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    mem_limit: 1536m
+    networks:
+      - query
+      - lake
+
+networks:
+  query:
+    name: crt-query
+  lake:
+    name: crt_default
+    external: true
+
+volumes:
+  hive-metastore-state:
+    name: crt-hive-metastore-state

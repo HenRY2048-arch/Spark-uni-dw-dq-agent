@@ -19,6 +19,51 @@ FILER_ROOT = os.getenv(
 )
 OBSERVATION_PATH = "/ops/reports/observations"
 
+TABLE_GROUPS = {
+    "ODS 原始事件": {
+        "ODS events · 原始行为事件": "ods/events",
+    },
+    "归因真值": {
+        "ODS groundtruth · 归因答案": "ods/groundtruth",
+    },
+    "DIM 维度": {
+        "dim/user": "dim/user",
+        "dim/item": "dim/item",
+        "dim/edge": "dim/edge",
+    },
+    "DWD 明细": {
+        "dwd/exposure": "dwd/exposure",
+        "dwd/click": "dwd/click",
+        "dwd/consume": "dwd/consume",
+        "dwd/interaction": "dwd/interaction",
+        "dwd/relation": "dwd/relation",
+        "dwd/publish": "dwd/publish",
+        "dwd/session": "dwd/session",
+    },
+    "DWS 主题聚合": {
+        "dws/funnel_hourly": "dws/funnel_hourly",
+        "dws/channel_hourly": "dws/channel_hourly",
+        "dws/content_daily": "dws/content_daily",
+        "dws/author_daily": "dws/author_daily",
+        "dws/relation_daily": "dws/relation_daily",
+        "dws/session_daily": "dws/session_daily",
+        "dws/user_daily": "dws/user_daily",
+        "dws/quality_daily": "dws/quality_daily",
+        "dws/position_daily": "dws/position_daily",
+        "dws/retention_daily": "dws/retention_daily",
+        "dws/cold_start_daily": "dws/cold_start_daily",
+    },
+    "验证与对账": {
+        "verify/attribution": "verify/attribution",
+        "verify/heat": "verify/heat",
+    },
+    "语义与运行": {
+        "semantic/metric_dict": "semantic/metric_dict",
+        "ops/run_manifest": "ops/run_manifest",
+        "ops/partition_status": "ops/partition_status",
+    },
+}
+
 # deltalake uses s3:// rather than Spark's s3a://.
 os.environ.setdefault("AWS_ENDPOINT_URL", S3_ENDPOINT)
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "crtadmin")
@@ -67,6 +112,132 @@ def load_observation(url: str) -> dict[str, Any]:
 def load_delta(table: str) -> pd.DataFrame:
     uri = "s3://crt-lake/" + table.lstrip("/")
     return DeltaTable(uri).to_pandas()
+
+
+def browse_delta_tables() -> None:
+    st.subheader("Delta 表浏览")
+    st.caption(
+        "只读浏览 ODS、归因真值、DIM、DWD、DWS、verify 和语义表。"
+        "这里读取的是 Delta 逻辑表，不是 _delta_log 或 Parquet 原始文件。"
+    )
+
+    group = st.selectbox(
+        "数据层",
+        list(TABLE_GROUPS),
+        key="browser_group",
+    )
+    table_label = st.selectbox(
+        "表",
+        list(TABLE_GROUPS[group]),
+        key="browser_table",
+    )
+    table = TABLE_GROUPS[group][table_label]
+
+    try:
+        frame = load_delta(table)
+    except Exception as exc:
+        st.error(f"无法读取 {table}: {exc}")
+        return
+
+    st.caption(f"逻辑路径：s3://crt-lake/{table} · 总行数：{len(frame):,}")
+    schema = pd.DataFrame(
+        {
+            "column": frame.columns,
+            "dtype": [str(dtype) for dtype in frame.dtypes],
+        }
+    )
+    with st.expander("查看 Schema", expanded=False):
+        st.dataframe(schema, width="stretch", hide_index=True)
+
+    filter_col, hour_col, column_col, limit_col = st.columns([1.2, 0.8, 2, 0.8])
+    view = frame
+
+    with filter_col:
+        if "dt" in frame.columns:
+            dt_values = sorted(
+                str(value) for value in frame["dt"].dropna().unique()
+            )
+            selected_dt = st.multiselect(
+                "dt",
+                dt_values,
+                default=dt_values,
+                key="browser_dt",
+            )
+            if selected_dt:
+                view = view[view["dt"].astype(str).isin(selected_dt)]
+        else:
+            st.caption("该表没有 dt 分区列")
+
+    with hour_col:
+        if "hour" in view.columns:
+            hour_values = sorted(
+                str(value) for value in view["hour"].dropna().unique()
+            )
+            selected_hour = st.multiselect(
+                "hour",
+                hour_values,
+                default=hour_values,
+                key="browser_hour",
+            )
+            if selected_hour:
+                view = view[view["hour"].astype(str).isin(selected_hour)]
+        else:
+            st.caption("该表没有 hour 列")
+
+    with column_col:
+        selected_columns = st.multiselect(
+            "显示列",
+            list(frame.columns),
+            default=list(frame.columns),
+            key="browser_columns",
+        )
+        if selected_columns:
+            view = view[selected_columns]
+
+    with limit_col:
+        limit = st.selectbox(
+            "最多显示",
+            [50, 100, 500, 1000, "全部"],
+            index=1,
+            key="browser_limit",
+        )
+
+    sort_col, sort_order = st.columns([3, 1])
+    with sort_col:
+        sort_by = st.selectbox(
+            "排序字段",
+            ["不排序", *view.columns],
+            key="browser_sort",
+        )
+    with sort_order:
+        ascending = st.checkbox("升序", value=True, key="browser_ascending")
+
+    if sort_by != "不排序":
+        try:
+            view = view.sort_values(
+                sort_by,
+                ascending=ascending,
+                na_position="last",
+            )
+        except (TypeError, ValueError) as exc:
+            st.warning(f"该列无法排序，已保留原顺序：{exc}")
+
+    total_filtered = len(view)
+    preview = view if limit == "全部" else view.head(int(limit))
+    st.caption(f"筛选后行数：{total_filtered:,} · 当前显示：{len(preview):,}")
+    st.dataframe(
+        preview,
+        width="stretch",
+        hide_index=True,
+        height=620,
+    )
+
+    st.download_button(
+        "下载当前预览 CSV",
+        data=preview.to_csv(index=False).encode("utf-8"),
+        file_name=table.replace("/", "_") + ".csv",
+        mime="text/csv",
+    )
 
 
 def table_rows(observation: dict[str, Any]) -> pd.DataFrame:
@@ -154,19 +325,29 @@ def daily_content_metrics() -> tuple[pd.DataFrame, pd.DataFrame]:
 def main() -> None:
     st.title("CRT Warehouse Observer")
     st.caption(
-        "只读观测器：observation JSON + Delta DWS + Gate/partition_status。"
+        "只读观测器：Delta 表浏览 + observation JSON + Gate/partition_status。"
         "不写数仓、不触发任务。"
     )
+
+    browser_tab, overview_tab, trend_tab, trust_tab = st.tabs(
+        ["表浏览", "运行总览", "核心趋势", "Gate / 分区信任"]
+    )
+    with browser_tab:
+        browse_delta_tables()
 
     try:
         observations = list_observations()
     except Exception as exc:
-        st.error(f"无法读取 observation 目录：{exc}")
-        st.stop()
+        for tab in (overview_tab, trend_tab, trust_tab):
+            with tab:
+                st.error(f"无法读取 observation 目录：{exc}")
+        return
 
     if observations.empty:
-        st.warning("尚无 observation JSON。先运行完整观测流程。")
-        st.stop()
+        for tab in (overview_tab, trend_tab, trust_tab):
+            with tab:
+                st.info("尚无 observation JSON。表浏览仍可使用。")
+        return
 
     with st.sidebar:
         st.subheader("观测快照")
@@ -185,6 +366,7 @@ def main() -> None:
         st.divider()
         st.markdown(
             "**读取边界**\n\n"
+            "- Delta 表浏览：ODS/truth/DIM/DWD/DWS/verify/semantic\n"
             "- observation JSON：运行摘要\n"
             "- `dws/content_daily`：内容和漏斗趋势\n"
             "- `dws/channel_hourly`：渠道趋势\n"
@@ -207,10 +389,6 @@ def main() -> None:
     v01 = observation.get("v01", {})
     v02 = observation.get("v02", {})
     latest_dt = observation.get("partition_status_dt", "-")
-
-    overview_tab, trend_tab, trust_tab = st.tabs(
-        ["运行总览", "核心趋势", "Gate / 分区信任"]
-    )
 
     with overview_tab:
         st.subheader(f"快照 {observation['observation_id']}")

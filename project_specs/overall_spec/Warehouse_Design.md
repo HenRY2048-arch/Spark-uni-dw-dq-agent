@@ -1,5 +1,7 @@
 # 数仓（T 层）设计文档
 
+> **文档类型：Reference / Design。** 说明分层、链路、目录契约和组件职责；操作步骤见 Runbook，字段清单见 `Warehouse_Tables.md`。
+>
 > 地位：数仓侧的**实现设计**。
 > 口径以 `Metric_Definitions.md` 为准；数据定义以 `project_specs/mock_generator/Mock_Source_Spec.md` 为准；框架级约束见 `Project_Global_Spec.md`。
 > 版本：v1.2 ｜ 2026-10-28 ｜ 状态：**P3.1–P3.9 已完成并形成新运行基线**
@@ -70,7 +72,7 @@ Kafka(content_groundtruth) ──► [流① 真值解析] ──► ods/groundt
                      tier0/heat_snapshot + HeatMath ──► verify/heat（V-02）
                                                               │
                                                               ▼
-                                      GateApp（DR/IV/CV/QL/RC/FX）
+                                      GateApp（DR/IV/RC）
                                                               │
                          ┌────────────────────────────────────┼────────────────────┐
                          ▼                                    ▼                    ▼
@@ -179,13 +181,13 @@ com/hub/
   common/   Config（配置）｜Contract（契约 v2）｜Lake（路径+SparkSession）｜DeltaIO（写/覆盖/合并/VACUUM）｜HeatMath（热度公式，流批共用）
   stream/   KafkaSource｜OdsWriter（流①）｜Tier0（流②：热度/作弊/在线）｜RedisSink
   batch/    DimBuilder｜DwdBuilder（曝光展开/配对等）｜DwsBuilder（11 张表）｜SemanticDict（40 指标元数据）
-  verify/   AttributionVerify（V-01）｜HeatVerify（V-02）｜GateRunner（Gate v1 执行器）
+  verify/   AttributionVerify（V-01）｜HeatVerify（V-02）｜GateRunner（规则）｜GateArtifacts（产物）
   app/      StreamApp｜BatchApp（--step dim|dwd|dws|semantic|all）｜VerifyApp｜GateApp｜VacuumApp
 ```
 
 > 三个主入口共用 `common` 的契约模型与配置，**契约只定义一次**；Gateway/Vacuum 是 P3.8 新增的运行入口。
-> 状态（2026-10-20）：21 个文件**已落地并编译通过**；旧 14 个文件已移出（备份在 `/tmp/crt_legacy_warehouse_2026-10-17/`）。
-> P3.8 新增 `GateRunner` / `GateApp` / `VacuumApp`，现有三入口职责不变。
+> 状态（2026-11-18）：22 个文件**已落地并编译通过**；旧 14 个文件已移出（备份在 `/tmp/crt_legacy_warehouse_2026-10-17/`）。
+> P3.8 新增 `GateRunner` / `GateApp` / `VacuumApp`；Gate v2 再拆出 `GateArtifacts`，隔离规则判断与产物写入。
 
 ---
 
@@ -257,7 +259,8 @@ mvn -s RealTime/settings.xml -B clean package     # → target/crt-warehouse-0.1
 1. **调度器 ＝ Airflow**（2026-10-20）：`LocalExecutor + Postgres`，DAG 只调 `run_warehouse.sh` 与 Gate 入口；
    不引入 Celery/Redis broker；`StreamApp` 作为常驻服务留在 DAG 外，Airflow 只检查 ODS 新鲜度。
    当前运行在 Docker `LocalExecutor + Postgres`；宿主 venv/SQLite 只保留为备用调试方式，详见 `infra/airflow/README.md`。
-2. **查询层 ＝ Spark SQL 为主**（零新增组件），**DuckDB 作为后续轻量查询 / agent 层**；
+2. **查询层 ＝ Spark SQL + Trino 人工查询面**；Agent 的正式受控 Probe 首选 Trino 只读实例，
+   DuckDB / deltalake 只承担本地测试和小规模补充探测，不作为第二真值引擎；
 3. **存储落点 ＝ S3（SeaweedFS）**，lake root ＝ `s3a://crt-lake/`，path-style（参数见 §5）；
 4. **`Delta over S3A` 冒烟通过**（14/14）：committer 用默认（`fs.s3a.committer.name=file`）、multipart 生效、
    VACUUM 真删、流式 checkpoint 重启零重复（见 §5）。
@@ -267,9 +270,9 @@ mvn -s RealTime/settings.xml -B clean package     # → target/crt-warehouse-0.1
 6. **P3.1–P3.7 已落地**（2026-10-20）：ODS → 维表 → DWD → DWS（11 张）→ 语义层（40 行）→ Tier0 → 对账；
    三批验收的数字见 `AGENTS.md` §5.0。
 7. **P3.8 运行验收完成**（2026-10-20）：10-18 Gate `pass_with_limitations`；V-01 1,252/1,252/0，
-   V-02 1,947 行 rel0；`ops/run_manifest` / `partition_status` 可读；详见 `Deployment_And_Operations.md` §7。
-8. **Gate v1 已冻结**（2026-10-20）：阈值/等待/降级取值见 `Gate_Grading_Scheme.md` §5/§8；
-   三个语义口径（热度不要求曝光、负反馈保留混合、留存按注册日/首见日 + 1/3/7）见 `Metric_Definitions.md` §10.11。
+   V-02 1,947 行 rel0；`ops/run_manifest` / `partition_status` 可读；详见 `Acceptance_History.md`。
+8. **Gate v2 已冻结**（2026-11-18）：只保留 DR/IV/RC 三类 9 条数仓运行正确性规则；
+   规则表见 `Gate_Grading_Scheme.md`。
 9. **P3.8 前置修正**：补 `dwd/click`、`enter_profile` 进 `dwd/relation`、V-01 加 `missing_cnt/recall`、
    Q-02 拆 `short_stay`/`long_content_short_stay`、字典加 `limitations`、U-03 cohort 与 `user_daily` 重跑口径
    （详见 `Gate_Grading_Scheme.md` §5.1）。
@@ -294,6 +297,8 @@ mvn -s RealTime/settings.xml -B clean package     # → target/crt-warehouse-0.1
 | 2026-10-17 | **V-02 拍板：流侧热度快照落 Delta**（`tier0/heat_snapshot/`，流②按微批追加；批侧对账读它，不读 Redis）；§2 拓扑与 §3.2 目录契约同步；待定项只剩"列名微调" |
 | 2026-10-20 | 对齐实现：§3.4 换成**实际 18 个类**（含 `HeatMath`、`Tier0`、`RedisSink`、三入口）；§6 补"P3.1–P3.7 已落地"，待定收敛为 **P3.8 编排 + Gate 四待定 + 三语义口径 + 列名微调** |
 | 2026-10-20 | **P3.8 设计定稿**：调度器改 **Airflow（LocalExecutor + Postgres）**；目录契约补 `dwd/click`、`ops/run_manifest`、`ops/partition_status`、`ops/reports`；§6 写入 P3.8 最小闭环、Gate v1 冻结与前置修正（`dwd/click`、R-06、V-01 召回、Q-02 拆分、字典 `limitations`） |
-| 2026-10-20 | **P3.8 运行验收**：10-18 Gate `pass_with_limitations`（DR-3 历史日缺水位、ODS 重放、渠道占比、无 Tier0 快照为限制）；V-01 1,252/1,252/0，V-02 1,947 行 rel0；验收记录与调试手册见 `Deployment_And_Operations.md` |
+| 2026-10-20 | **P3.8 运行验收**：10-18 Gate `pass_with_limitations`（DR-3 历史日缺水位、ODS 重放、渠道占比、无 Tier0 快照为限制）；V-01 1,252/1,252/0，V-02 1,947 行 rel0；验收记录见 `Acceptance_History.md`，操作见 `Deployment_And_Operations.md` |
 | 2026-10-24 | **P3.9 Data Agent 读契约加固（代码）**：逐表 `partition_status` + 上游限制传播；综合 SHA-256 `contract_hash`；语义字典查询字段；Gate 阈值与 7 日窗口真实执行；生成器状态恢复；Tier0 ODS 去重。离线编译/测试通过，完整 Gate 待重跑 |
 | 2026-10-28 | **P3.9 新基线 + 全容器运行**：Generator/Spark/Airflow 容器化；Tier0 等待空 ODS、生成器运行计划/故障注入、观测入口和教学手册落地；10-29 Gate `pass_with_limitations`，V-02 因迟到事件非零 |
+| 2026-11-18 | **Gate v2 减法**：收缩为 DR/IV/RC 三类 9 条规则；删除 CV/QL/FX；新增来源链、消费配对、DIM 解析和 DWS 守恒检查 |
+| 2026-11-26 | **Agent Probe 边界**：正式受控 Probe 首选 Trino 只读实例；DuckDB / deltalake 仅用于本地测试和小规模补充，不作为第二真值引擎 |

@@ -13,7 +13,7 @@
 
 # 用法：
 #   infra/scripts/run_warehouse.sh com.hub.app.BatchApp --step all
-#   infra/scripts/run_warehouse.sh com.hub.app.GateApp --stage all --days 2
+#   infra/scripts/run_warehouse.sh com.hub.app.GateApp --stage all
 #   CRT_TOPIC_EVENTS=content_events_p3b infra/scripts/run_warehouse.sh com.hub.app.StreamApp --reset
 #
 # 参数约定：

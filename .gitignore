@@ -97,6 +97,41 @@ infra/seaweedfs/s3.json
 .agents/
 .cache/
 
+# ---- Local documentation ----
+# 文档默认只保留在本地；已被 Git 跟踪的文件不会因规则自动移出索引。
+*.md
+*.markdown
+*.txt
+*.pdf
+*.docx
+*.rtf
+
+# ---- Sensitive or generated data ----
+*.db
+*.sqlite
+*.sqlite3
+*.duckdb
+*.wal
+*.shm
+*.dump
+*.bak
+*.old
+*.orig
+**/gate-report.json
+**/gate-report.md
+**/aegis-crt-*.json
+crt-agent/GateReportSample.json
+crt-agent/local/
+
+# ---- Unrelated reference and local notes ----
+skills_sample/
+reference/
+project_specs/users_question/
+.claude/
+.continue/
+.cursor/
+.windsurf/
+
 # ---- Local dependency caches / large jars ----
 infra/jars/*.jar
 mock-generator-1.0-SNAPSHOT.jar

@@ -1,9 +1,12 @@
 # Mock 数据源规约（Mock Source Spec）
 
+> **文档类型：Reference / Data Contract。** 定义实体语义、行为、事件契约、真值和算法规范。
+> 配置键逐项说明以 `RealTime/src/main/resources/config.properties` 注释为准；运行步骤见 `RealTime/docs/Testing_And_Config_Guide.md`。
+>
 > **本文件是模拟数据源（生成器）文档的唯一现行正本。**
 > 它**集结**了：实体与维表、**行为定义**、事件契约（超集 Schema）、算法（会话/分发/混沌/流量）、归因真值、配置项。
 > 替代并收编：旧 `RealTime_Mock_Generator_{Design,Implementation,User_Guide}.md`、`Event_Contract_Draft.md`、`Entity_Dimension_Draft.md`。
-> 版本：v0.11（2026-10-28）
+> 版本：v0.12（2026-11-16）
 > 状态：**契约 v1 已冻结；契约 v2 已落地（P1.6 完成）** ｜ 更新：见 §10 变更记录（本文件持续更新）
 > v2 增量：新增**新用户注入**（`user_registered`，**不带 `session_id`**，见 §6.9）与**模拟时钟**（§6.8）；
 > 澄清**停留时长语义**（§3.2）；口径后果见 `Metric_Definitions.md` §10.11。
@@ -294,7 +297,7 @@ content_groundtruth ► ods/groundtruth ─► verify/attribution（V-01）
 | **并发上限 + 收口** | 同时最多 30 个会话；落后全局超过 30 分钟就收口 | 会话几秒内走完，长尾偏差压在分钟级 |
 | **落盘** | `data_files/.sim_clock` 记最后一次事件时间 | 重启从 `max(真实现在, 落盘值)` 继续，**不倒退** |
 
-`timestamp` 仍是 **ISO-8601（GMT+8，`SSSX`）**——**schema 不变**，变的只是"时间从哪来"。与混沌 `B1`（ts 回拨 30–90 秒）兼容：回拨仍在事件时间上发生，watermark/迟到语义不变。
+`timestamp` 仍是 **ISO-8601（GMT+8，`SSSX`）**——**schema 不变**，变的只是"时间从哪来"。与混沌 `B1`（ts 回拨 30–90 秒）兼容：回拨仍发生在事件时间上。注意：当前 CRT 流代码使用 `foreachBatch` 重算且**没有配置 Spark watermark**；下游不能把 micro-batch 边界或最大事件时间直接视为已关闭窗口，迟到数据的完成条件必须由消费侧显式定义。
 
 **你会看到什么（实测，85 EPS）**
 
@@ -345,74 +348,29 @@ content_groundtruth ► ods/groundtruth ─► verify/attribution（V-01）
 2. 所有 `user_registered` 都**没有** `session_id`，且 5 个属性字段齐备；
 3. 注册用户里 ≥90% 能在注册时刻之后找到一次 `app_open`（其余是运行结束时刚注册、还没到开机时间）。
 
-## 7. 配置项（可配清单）
+## 7. 配置参考
 
-**已外置（P1.0 完成）**：`RealTime/src/main/resources/config.properties`
-（覆盖优先级：`-Dconfig.file=/abs/x.properties` → classpath `config.properties` → 内置默认值）
+配置值的**逐项权威说明**位于：
 
-| key | 默认 | 说明 |
-|---|---|---|
-| `kafka.bootstrap.servers` | `localhost:9092` | 连容器 `crt-kafka` 的 EXTERNAL listener |
-| `kafka.topic` | `content_events` | 事件主题 |
-| `kafka.acks` | `1` | 生产者 acks |
-| `data.dir` | `data_files` | 维表种子输出目录（**原硬编码 `/home/hyr/data_files`**） |
-| `mock.user.count` | `250` | 用户规模（P1.1 起将调整） |
-| `mock.item.count` | `100` | 内容规模（P1.1 起将调整） |
+- 默认配置：`RealTime/src/main/resources/config.properties`
+- 观测覆盖层：`RealTime/config/observation-{normal,incidents,peak}.properties`
+- 运行步骤：`RealTime/docs/Testing_And_Config_Guide.md`
 
-**v2 新增（P1.6 已实现）**
+覆盖优先级：
 
-| key | 默认 | 说明 |
-|---|---|---|
-| `mock.clock.think.min.seconds` / `max` | `2` / `20` | 会话内思考时间（事件秒），推进用户时钟 |
-| `mock.clock.file` | `data_files/.sim_clock` | 事件时间落盘（重启续跑） |
-| `mock.clock.resume` | `true` | 起点取 `max(真实现在, 落盘值)`，避免事件时间倒退 |
-| `mock.session.max.open` | `30` | 并发会话上限（时钟对齐的关键参数） |
-| `mock.session.timeout.minutes` | `30` | 会话超时（事件时间）；也是"过期会话收口"阈值 |
-| `mock.session.resume.weight` | `0.85` | 已有会话的推进权重（越高越深挖当前会话；越低越常开新会话） |
-| `mock.user.registered.per.day` | `30` | 新用户注入速率（**事件天**口径）；0 = 关闭 |
-| `mock.user.first.open.delay.min.minutes` / `max` | `0` / `180` | 注册 → 首次打开的间隔（决定 U-03 次留基线） |
-| `mock.user.id.inject.base` | `300001` | 注入用户 id 起始段（种子 100001–101000 之外） |
-| `mock.user.injected.file` | `data_files/dim_user_injected.csv` | 已注入用户 append 落盘（重启不重发 id） |
-| `mock.graph.state.file` | `data_files/graph_state.log` | 运行期关注增删日志；重启在种子图上重放 |
-| `mock.interaction.state.file` | `data_files/interaction_state.log` | like/dislike/fav 状态日志；重启恢复一次性与互斥语义 |
-
-**v0.11 观测控制面（2026-10-28）**
-
-| key | 默认 | 说明 |
-|---|---|---|
-| `mock.run.name` | `default` | 本次运行名称，用于日志和运行清单 |
-| `mock.run.duration.seconds` | `0` | 真实墙钟运行上限；0 = 不按墙钟停止 |
-| `mock.run.target.event.days` | `0` | 模拟事件时间目标天数；0 = 不按事件天停止 |
-| `mock.run.max.events` | `0` | 主事件数上限；0 = 不限 |
-| `mock.random.seed` | `20261028` | 组件随机种子 |
-| `mock.run.manifest.dir` | `data_files/run_manifest` | 每次运行写一个 JSON 清单 |
-| `mock.chaos.*` | 见配置正本 | A1/A2、D1/E1、极长驻留、乱序的显式开关、比例和区间 |
-| `mock.data_defect.*` | 关闭 | 坏 JSON、缺字段、非法枚举、错类型、重复、丢弃注入 |
-| `mock.fault.pause.*` | `0` | 运行中人为暂停发送的墙钟时刻与时长 |
-
-**调参指南（按目标选旋钮）**
-
-| 你想要 | 调哪个 | 顺带影响 |
-|---|---|---|
-| 事件天走得更快（少等一会就能跨天） | 提高 `mock.eps.*`（或 `mock.load.tier=peak`） | 每天事件数大致不变，但会更快覆盖多天 |
-| 每天事件更密（日粒度指标更稳） | 调小 `mock.clock.think.*`、缩短 `mock.session.max.steps`，或提高 EPS 后跑更久 | 会话变短/每天跨得慢 |
-| 会话更长、更深 | 提高 `mock.session.max.steps`、`mock.session.resume.weight` | 单用户每天会话数变少 |
-| 新用户更多 | 提高 `mock.user.registered.per.day` | 注册事件变多（`dim_user` 增长） |
-| 新用户更快出现行为 | 调小 `mock.user.first.open.delay.max.minutes` | 次留基线偏高 |
-| 想复现同一次运行 | 目前**没有随机种子配置**（待补）；可复制 `data_files/` 与 `.sim_clock` 作为近似起点 | — |
-
-**构建与运行**
-
-```bash
-cd RealTime
-mvn -s settings.xml -B clean package          # 产物：target/mock-generator-1.0-SNAPSHOT.jar
-java -jar target/mock-generator-1.0-SNAPSHOT.jar
+```text
+-Dkey=value > -Dconfig.file > classpath:config.properties > Java 内置默认值
 ```
 
-**尚待外置（后续）**：**分发策略与权重**、**动态比例的驱动规则**、图规模与种子模型、作者产出速率、
-投喂长度、**压力档位**、混沌注入开关与概率、语料与两级分类。
+关键语义：
 
----
+- `data.dir` 是数据根目录，但运行期状态文件仍由各自路径键显式控制；
+- 修改用户数、初始内容数或图参数后，必须删除 `data_files/.seed_version` 才会重建种子；
+- 运行停止条件为墙钟时长、模拟事件天、主事件数三者任一达到；
+- 坏数据/重复/丢弃/暂停注入只影响主事件流，不影响独立归因真值；
+- chaos 与数据缺陷的生产默认值见主配置注释，不在本 Reference 中重复维护。
+
+完整配置清单不再抄录到本文，避免代码默认值、配置注释和规范文档三处漂移。
 
 ## 8. 待定项与冻结状态
 
@@ -476,3 +434,4 @@ java -jar target/mock-generator-1.0-SNAPSHOT.jar
 | 2026-10-20 | **v0.9（文档对齐）**：契约 v2 标记为**已落地**；E1 明确为“短停留（<0.8s，不按内容长度筛选）”，长内容短停留由 T 层 Q-02 诊断；§8 的“已知待修”改为已修 |
 | 2026-10-24 | **v0.10（P3.9）**：线 `schema_version` 统一为 `v2`；新增关注图/互动状态追加日志并在重启恢复；A2 固定选 15 篇未表态内容；A1/A2 同时产出归因真值。状态日志从本次升级起生效，升级前历史变更不自动回填 |
 | 2026-10-28 | **v0.11（观测控制面）**：运行计划支持墙钟时长、模拟事件天、最大事件数三种停止条件；随机主种子、显式 chaos 参数、坏数据/重复/丢弃/发送暂停注入、运行 JSON 清单和容器化 profile 落地。默认不注入坏数据，既有契约字段不变 |
+| 2026-11-16 | **v0.12（配置章节收敛）**：本文重新定位为 Data Contract Reference；默认值与逐项说明以 `config.properties` 注释为准，§7 只保留覆盖优先级和关键语义，避免三处维护 |

@@ -1,0 +1,18 @@
+{
+  "catalogs": [
+    {
+      "catalog": ".*",
+      "allow": "read-only"
+    }
+  ],
+  "procedures": [
+    {
+      "catalog": "delta_lake",
+      "schema": "system",
+      "procedure": "register_table",
+      "privileges": [
+        "EXECUTE"
+      ]
+    }
+  ]
+}

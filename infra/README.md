@@ -14,18 +14,21 @@
 
 ---
 
-## 1. 服务清单（当前）
+## 1. 服务定义（不表示当前运行状态）
 
-| 服务 | 容器 | 镜像 | 端口 | 状态 |
+| 服务 | 容器 | 镜像 | 端口 | 启动方式 |
 |---|---|---|---|---|
-| Kafka | `crt-kafka` | `apache/kafka:4.1.0` | `9092`(EXT) / `19092`(INT) / `9093`(CTRL) | ✅ 运行（KRaft 单节点） |
-| Redis Stack | `crt-redis` | `redis/redis-stack-server:latest` | `6379` | ✅ 运行（**仅 Tier0 缓存，非真值**；maxmemory 512mb） |
-| Spark | `crt-spark` | `apache/spark:3.5.3`（内置 Java 11） | `4040` | ⏸ 按需启动（`--profile tools`） |
-| SeaweedFS | `crt-s3` | `chrislusf/seaweedfs:latest` | `8333`(S3) / `9333`(master) / `8888`(filer) | ✅ 运行（**S3 网关**，替代 MinIO） |
+| Kafka | `crt-kafka` | `apache/kafka:4.1.0` | `9092`(EXT) / `19092`(INT) / `9093`(CTRL) | 主 compose / `bootstrap_runtime.sh` |
+| Redis Stack | `crt-redis` | `redis/redis-stack-server:latest` | `6379` | 主 compose |
+| Spark | `crt-spark` | `apache/spark:3.5.3` | `4040` | `--profile tools` / 按需 |
+| SeaweedFS | `crt-s3` | `chrislusf/seaweedfs:latest` | `8333`(S3) / `9333`(master) / `8888`(filer) | 主 compose |
+| Trino | `crt-trino` | `trinodb/trino:475` | `8081` | `bash infra/trino/up.sh` |
+| Hive Metastore | `crt-hive-metastore` | `bitsondatadev/hive-metastore:latest` | Docker 内 `9083` | 随 `infra/trino/up.sh` |
 
 - Topic：`content_events`、`content_groundtruth`（各 3 分区，RF=1）。
 - 实测内存：Kafka ~683MiB、Redis ~7MiB（限制：Kafka 1G / Redis 768M / Spark 3G）。
-- 数据卷：`crt_kafka-data`、`crt_redis-data`（WSL2 ext4）。
+- 运行卷：`crt_kafka-data`、`crt_redis-data`、`crt_seaweedfs-data`、
+  `crt_spark-events`、`crt-airflow_airflow-db`、`crt-hive-metastore-state`。
 
 ---
 
@@ -139,46 +142,17 @@ docker compose -f infra/docker-compose.yml --profile tools run --rm \
 
 ### 5.5 数仓（T 层）构建与运行
 
-```bash
-# 1) 构建（宿主；首次需联网，之后可加 -o）
-mvn -s RealTime/settings.xml -B clean package      # → target/crt-warehouse-0.1.0.jar
+| 命令 | 含义 |
+|---|---|
+| `mvn -s RealTime/settings.xml -B clean package` | 构建数仓薄 jar |
+| `infra/scripts/bootstrap_runtime.sh` | 从空 Docker 环境创建 topic 和 lake bucket |
+| `infra/scripts/run_warehouse.sh <class> [args]` | 提交一次性 Spark 主类 |
+| `infra/scripts/run_shell.sh <scala>` | 启动带项目配置的 spark-shell |
+| `infra/scripts/run_observation.sh` | 标准全链路编排入口 |
+| `infra/scripts/observe_warehouse.sh` | 汇总当前容器、Kafka、Redis、Delta、Verify 和 Gate |
 
-# 2) 前提：三个中间件都在跑（曾因 crt-s3 静默停摆，表现为"写 S3 卡住"）
-docker compose -f infra/docker-compose.yml ps
-
-# 2.1) 从空环境恢复 topic 和 lake bucket
-infra/scripts/bootstrap_runtime.sh
-
-# 3) 三个入口（脚本已封装 jar 列表、驱动内存、topic 覆盖）
-infra/scripts/run_warehouse.sh com.hub.app.StreamApp --reset     # 常驻：Kafka→ODS + ODS→Tier0
-infra/scripts/run_warehouse.sh com.hub.app.BatchApp --step all --days 2
-infra/scripts/run_warehouse.sh com.hub.app.VerifyApp --days 3
-infra/scripts/run_warehouse.sh com.hub.app.GateApp --stage all --days 2
-infra/scripts/run_warehouse.sh com.hub.app.VacuumApp --hours 168   # 周维护/人工触发
-
-# 生成器容器（profile: observation-normal / observation-incidents / observation-peak）
-docker compose -f infra/docker-compose.yml --profile generator build generator
-CRT_GENERATOR_PROFILE=observation-normal \
-  docker compose -f infra/docker-compose.yml --profile generator up generator
-
-# 整体观测（容器/Kafka/Redis/生成器清单/Delta/Verify/Gate）
-CRT_GENERATOR_RUN_NAME=observation-normal infra/scripts/observe_warehouse.sh
-
-# 或：一次完成构建、生成、批处理、对账、Gate、观测
-PROFILE=observation-normal RUN_NAME=obs-$(date +%Y%m%d-%H%M%S) \
-  DAYS=3 TARGET_DT=auto infra/scripts/run_observation.sh
-
-# 生成器无 Kafka 的状态恢复冒烟（P3.9）
-cd RealTime
-mvn -o -s settings.xml -B test-compile
-state_dir="$(mktemp -d /tmp/crt-state-smoke.XXXXXX)"
-java -Dcrt.test.data.dir="$state_dir" -Ddata.dir="$state_dir" \
-  -Dcrt.seed.source=data_files \
-  -cp target/classes:target/test-classes com.realtime.mock.generator.StatePersistenceSmoke
-
-# 4) 验收脚本（在容器里跑 spark-shell）
-infra/scripts/run_shell.sh /opt/crt/infra/scripts/verify_p3_batch3.scala
-```
+执行顺序、参数、预期状态和失败恢复统一见
+`project_specs/overall_spec/Full_Observation_Runbook.md`。
 
 **注意**：
 
@@ -187,6 +161,16 @@ infra/scripts/run_shell.sh /opt/crt/infra/scripts/verify_p3_batch3.scala
 - 运行期依赖全在 `infra/jars/`（宿主 `mvn` 预下载、容器只读挂载）；版本必须与镜像配对（见 §5.2）。
 - Airflow DAG 在 `infra/airflow/dags/`；当前为 Docker LocalExecutor + Postgres，UI 在 `localhost:8080`，
   启动/停止见 `infra/airflow/README.md`。宿主 venv 保留为备用。
+
+### 5.6 Trino + DBeaver
+
+| 命令 | 含义 |
+|---|---|
+| `bash infra/trino/up.sh` | 创建缺失 schema、登记 30 张 Delta 表并恢复只读 |
+| `bash infra/trino/down.sh` | 停止查询面，保留 HMS 元数据 |
+
+接口、参数、失败语义和文件职责见 `infra/trino/README.md`。
+DBeaver 操作和跨表查询教程见 `Full_Observation_Runbook.md` §5.14。
 
 ## 6. 变更记录
 
@@ -200,3 +184,4 @@ infra/scripts/run_shell.sh /opt/crt/infra/scripts/verify_p3_batch3.scala
 | 2026-10-20 | 新增 §5.5 **数仓构建与运行**（Maven 薄 jar、三个入口、验收脚本、`crt-s3` 必须在线）；与 `AGENTS.md` §5.0 对齐 |
 | 2026-10-20 | **P3.8 运行验收**：补 `GateApp`/`VacuumApp` 命令、Airflow DAG 指针；完整搭建/调试见 `Deployment_And_Operations.md` |
 | 2026-10-28 | **全容器恢复与观测**：Docker 镜像/数据卷从空环境恢复；新增 `bootstrap_runtime.sh`；生成器镜像和 profile；Airflow Docker LocalExecutor+Postgres 实跑并验证 scheduler→Spark；新增 `observe_warehouse.sh` |
+| 2026-11-17 | **新增 Trino + DBeaver 查询面**：Trino 475 + Hive Metastore 3/Derby；30 张 Delta 表登记、Schema 浏览与跨表 JOIN 实跑通过。该服务只读，不改变 Spark/Delta 写入链 |

@@ -1,0 +1,295 @@
+{
+  "schema_version": "1.0",
+  "lineage_type": "planned",
+  "datasets": {
+    "ods.events": {
+      "layer": "ods",
+      "canonical_name": "ods.events",
+      "aliases": [
+        "ods/events"
+      ],
+      "lake_path": "s3a://crt-lake/ods/events",
+      "trino_name": "delta_lake.ods.events"
+    },
+    "ods.groundtruth": {
+      "layer": "ods",
+      "canonical_name": "ods.groundtruth",
+      "aliases": [
+        "ods/groundtruth"
+      ],
+      "lake_path": "s3a://crt-lake/ods/groundtruth",
+      "trino_name": "delta_lake.ods.groundtruth"
+    },
+    "dim.user": {
+      "layer": "dim",
+      "canonical_name": "dim.user",
+      "aliases": [
+        "dim/user"
+      ],
+      "lake_path": "s3a://crt-lake/dim/user",
+      "trino_name": "delta_lake.dim.user"
+    },
+    "dim.item": {
+      "layer": "dim",
+      "canonical_name": "dim.item",
+      "aliases": [
+        "dim/item"
+      ],
+      "lake_path": "s3a://crt-lake/dim/item",
+      "trino_name": "delta_lake.dim.item"
+    },
+    "dim.edge": {
+      "layer": "dim",
+      "canonical_name": "dim.edge",
+      "aliases": [
+        "dim/edge"
+      ],
+      "lake_path": "s3a://crt-lake/dim/edge",
+      "trino_name": "delta_lake.dim.edge"
+    },
+    "tier0.heat_snapshot": {
+      "layer": "tier0",
+      "canonical_name": "tier0.heat_snapshot",
+      "aliases": [
+        "tier0/heat_snapshot"
+      ],
+      "lake_path": "s3a://crt-lake/tier0/heat_snapshot",
+      "trino_name": "delta_lake.tier0.heat_snapshot"
+    },
+    "tier0.cheat_events": {
+      "layer": "tier0",
+      "canonical_name": "tier0.cheat_events",
+      "aliases": [
+        "tier0/cheat_events"
+      ],
+      "lake_path": "s3a://crt-lake/tier0/cheat_events",
+      "trino_name": "delta_lake.tier0.cheat_events"
+    },
+    "dwd.exposure": {
+      "layer": "dwd",
+      "canonical_name": "dwd.exposure",
+      "aliases": [
+        "dwd/exposure"
+      ],
+      "lake_path": "s3a://crt-lake/dwd/exposure",
+      "trino_name": "delta_lake.dwd.exposure"
+    },
+    "dwd.click": {
+      "layer": "dwd",
+      "canonical_name": "dwd.click",
+      "aliases": [
+        "dwd/click"
+      ],
+      "lake_path": "s3a://crt-lake/dwd/click",
+      "trino_name": "delta_lake.dwd.click"
+    },
+    "dwd.consume": {
+      "layer": "dwd",
+      "canonical_name": "dwd.consume",
+      "aliases": [
+        "dwd/consume"
+      ],
+      "lake_path": "s3a://crt-lake/dwd/consume",
+      "trino_name": "delta_lake.dwd.consume"
+    },
+    "dwd.interaction": {
+      "layer": "dwd",
+      "canonical_name": "dwd.interaction",
+      "aliases": [
+        "dwd/interaction"
+      ],
+      "lake_path": "s3a://crt-lake/dwd/interaction",
+      "trino_name": "delta_lake.dwd.interaction"
+    },
+    "dwd.relation": {
+      "layer": "dwd",
+      "canonical_name": "dwd.relation",
+      "aliases": [
+        "dwd/relation"
+      ],
+      "lake_path": "s3a://crt-lake/dwd/relation",
+      "trino_name": "delta_lake.dwd.relation"
+    },
+    "dwd.publish": {
+      "layer": "dwd",
+      "canonical_name": "dwd.publish",
+      "aliases": [
+        "dwd/publish"
+      ],
+      "lake_path": "s3a://crt-lake/dwd/publish",
+      "trino_name": "delta_lake.dwd.publish"
+    },
+    "dwd.session": {
+      "layer": "dwd",
+      "canonical_name": "dwd.session",
+      "aliases": [
+        "dwd/session"
+      ],
+      "lake_path": "s3a://crt-lake/dwd/session",
+      "trino_name": "delta_lake.dwd.session"
+    },
+    "dws.funnel_hourly": {
+      "layer": "dws",
+      "canonical_name": "dws.funnel_hourly",
+      "aliases": [
+        "dws/funnel_hourly"
+      ],
+      "lake_path": "s3a://crt-lake/dws/funnel_hourly",
+      "trino_name": "delta_lake.dws.funnel_hourly"
+    },
+    "dws.author_daily": {
+      "layer": "dws",
+      "canonical_name": "dws.author_daily",
+      "aliases": [
+        "dws/author_daily"
+      ],
+      "lake_path": "s3a://crt-lake/dws/author_daily",
+      "trino_name": "delta_lake.dws.author_daily"
+    },
+    "verify.attribution": {
+      "layer": "verify",
+      "canonical_name": "verify.attribution",
+      "aliases": [
+        "verify/attribution"
+      ],
+      "lake_path": "s3a://crt-lake/verify/attribution",
+      "trino_name": "delta_lake.verify.attribution"
+    },
+    "verify.heat": {
+      "layer": "verify",
+      "canonical_name": "verify.heat",
+      "aliases": [
+        "verify/heat"
+      ],
+      "lake_path": "s3a://crt-lake/verify/heat",
+      "trino_name": "delta_lake.verify.heat"
+    }
+  },
+  "edges": {
+    "dim.user": [
+      "ods.events"
+    ],
+    "dim.item": [
+      "ods.events"
+    ],
+    "dim.edge": [
+      "ods.events"
+    ],
+    "tier0.heat_snapshot": [
+      "ods.events"
+    ],
+    "tier0.cheat_events": [
+      "ods.events"
+    ],
+    "dwd.exposure": [
+      "ods.events",
+      "dim.item"
+    ],
+    "dwd.click": [
+      "ods.events",
+      "dim.item"
+    ],
+    "dwd.consume": [
+      "ods.events",
+      "dim.item"
+    ],
+    "dwd.interaction": [
+      "ods.events",
+      "dim.item"
+    ],
+    "dwd.relation": [
+      "ods.events"
+    ],
+    "dwd.publish": [
+      "ods.events"
+    ],
+    "dwd.session": [
+      "ods.events"
+    ],
+    "dws.funnel_hourly": [
+      "dwd.exposure",
+      "dwd.click",
+      "dwd.consume",
+      "dwd.interaction"
+    ],
+    "dws.author_daily": [
+      "dwd.exposure",
+      "dwd.click",
+      "dwd.interaction",
+      "dwd.relation",
+      "dwd.publish",
+      "dim.item",
+      "dim.edge"
+    ],
+    "verify.attribution": [
+      "dwd.interaction",
+      "dwd.relation",
+      "ods.groundtruth"
+    ],
+    "verify.heat": [
+      "tier0.heat_snapshot",
+      "ods.events"
+    ]
+  },
+  "gate_tables": {
+    "DR-1-01": {
+      "primary": "ods.events",
+      "affected": [
+        "ods.events"
+      ]
+    },
+    "IV-1-01": {
+      "primary": "dwd.exposure",
+      "affected": [
+        "dwd.exposure"
+      ]
+    },
+    "IV-1-02": {
+      "primary": "dwd.click",
+      "affected": [
+        "dwd.click",
+        "dwd.interaction"
+      ]
+    },
+    "IV-1-03": {
+      "primary": "dwd.consume",
+      "affected": [
+        "dwd.consume"
+      ]
+    },
+    "IV-1-04": {
+      "primary": "dwd.exposure",
+      "affected": [
+        "dwd.exposure",
+        "dwd.click",
+        "dwd.consume",
+        "dwd.interaction",
+        "dwd.relation"
+      ]
+    },
+    "IV-2-01": {
+      "primary": "dws.funnel_hourly",
+      "affected": [
+        "dws.funnel_hourly"
+      ]
+    },
+    "IV-2-03": {
+      "primary": "dws.author_daily",
+      "affected": [
+        "dws.author_daily"
+      ]
+    },
+    "RC-2-01": {
+      "primary": "verify.attribution",
+      "affected": [
+        "verify.attribution"
+      ]
+    },
+    "RC-2-02": {
+      "primary": "verify.heat",
+      "affected": [
+        "verify.heat"
+      ]
+    }
+  }
+}

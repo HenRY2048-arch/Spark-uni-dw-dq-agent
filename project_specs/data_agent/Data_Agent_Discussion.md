@@ -1,441 +1,544 @@
-# Data Agent 讨论记录
+# CRT Data Agent 架构决策基线
 
-> 状态：**Brainstorm 中，非实现方案、非冻结契约**
-> 日期：2026-10-24（2026-10-28 更新交接状态）
-> 作用：保存当前讨论背景、观点、边界候选和开放问题，便于后续继续讨论。
-> 约束：本文不替代 `AGENTS.md`、全局规约、指标口径或 Gate 方案，也不表示任何方案已经拍板。
+> 文档类型：Decision / Architecture Baseline
+>
+> 状态：方向已确认；机械基础层已实现并通过测试；核心领域层尚未开始。
+>
+> 日期：2026-11-26
+>
+> 本文取代此前以开放讨论为主的 Data Agent brainstorm。若与其他文档冲突，以当前 CRT 代码、运行产物和本文的 Agent 边界决策为准，并继续回写相关 Reference。
 
----
+## 0. 一句话定位
 
-## 0. 新会话交接快照
+CRT Agent 是一个**独立运行、只读取证、可组合技能、支持持久状态和中断恢复的诊断服务**。
 
-- **当前阶段**：Data Agent 的需求与架构 brainstorm；**没有任何 Agent 工程或数据模型落地**。
-  2026-10-28 已完成一次全容器数仓观测基线，可供后续只读诊断原型使用。
-- **当前用户约束**：
-  - 不做 Text2SQL；
-  - 不执行重跑、修复、补数、回滚；
-  - 当前不考虑 shadow execution；
-  - Agent 的可信度判断只作参考，Gate/事实/人工确认仍是权威；
-  - 事故和工作记录需要持久化，但必须与权威数据隔离；
-  - 历史根因与最终证据由人事后确认，Agent 不生成已裁决事实。
-- **当前候选技术栈**：LangGraph、Neo4j、Airflow、Delta Lake、DuckDB、PostgreSQL/Object Storage、可选 RAG。
-  这些是讨论候选，不是已批准引入的依赖。
-- **下一步**：继续讨论 Data Agent 的命名、问题路由、诊断工具契约、事故记录模型和历史知识/纠错边界；
-  未获用户确认前，不创建代码工程，不加入 Neo4j/GraphRAG/RAG 实现。
-- **当前可观测基线**：10-29 Gate `pass_with_limitations`；V-01 精确率/召回率 1.0；
-  V-02 因流快照后迟到事件呈非零差异（p95≈7.69%）；`partition_status` 28 张规范表；
-  整体观测 JSON 位于 `s3a://crt-lake/ops/reports/observations/`。
-- **不在本文记录**：用户的个人前置学习规划。
+它不是数仓主链路依赖，不重新执行 Gate，不修改 Gate 或数仓状态，也不承担 Text2SQL、自动修复、重跑或业务指标问答。
 
-## 1. 讨论起点
+## 1. 核心权威关系
 
-项目已经形成生产侧的第一阶段闭环：
-
-- 生成器提供带因果链的事件与归因真值；
-- Kafka → ODS → Tier0 / DIM → DWD → DWS → 对账 → Gate；
-- `semantic/metric_dict`、`partition_status`、`run_manifest`、Gate 报告和契约版本构成初步读契约；
-- P3.8 已完成运行验收；P3.9 读契约加固已完成代码和离线测试，端到端重跑待进行。
-
-Data Agent 是后续独立消费者，不嵌入数仓主链路。
-
-## 2. 用户提出的核心痛点
-
-### 2.1 批流计算结果不一致
-
-项目采用“批为真值、流为近似”的架构，用户最担心的是：
-
-- 批侧与流侧结果发生对账差异；
-- Agent 不能只报告“有差异”，还要帮助判断差异的性质；
-- 需要区分真实计算错误、时间边界差异、重复事件、覆盖不足、流侧近似和口径变化。
-
-### 2.2 凌晨批作业失败后的信息断层
-
-典型场景：
-
-1. 批作业在每日凌晨运行；
-2. 作业失败；
-3. 第二天只看到失败结果，不知道具体发生了什么；
-4. 需要人工逐项查日志、对表、判断影响范围；
-5. 缺少可继续追踪的排查路径和解决思路参考。
-
-尤其需要关注：任务可能在 Gate 之前失败，此时当天的 Gate 报告和完整分区信任状态可能尚不存在。
-
-### 2.3 讨论中补充的痛点
-
-| 痛点 | 说明 |
-|---|---|
-| 失败类型不清 | “失败”可能来自中间件、Airflow、Spark、上游没数据、空分区、计算错误、Gate 阻断等 |
-| 缺少统一事故现场 | 成功运行有门禁产物，但失败任务可能没有完整结果可供 Agent 分析 |
-| 对账差异容易被过度解释 | `diff != 0` 不等于链路计算错误，也不等于同一个根因 |
-| 静默错误更危险 | 任务成功但数据为空、分布突变或不可信时，仍可能被下游直接使用 |
-| 缺少事故时间线 | 需要知道上次正常时间、当前差异起点、输入/代码/口径是否变化、是否重复发生 |
-| 事实与推测容易混淆 | Agent 输出必须区分观察事实、推断假设和处置建议 |
-| 历史经验未沉淀 | 同类失败如果每次从头查，Agent 无法真正积累运维知识 |
-
-## 3. 用户已经表达的工作倾向
-
-以下表述用于继续讨论，不等同于最终产品定义。
-
-### 3.1 不做 Text2SQL
-
-理由：
-
-- 当前数据量、表数量和血缘复杂度不足以证明需要通用 Text2SQL；
-- 项目已经有指标字典、查询表和固定口径，自由生成 SQL 反而降低确定性；
-- Agent 可以查询指标，但不需要把“自然语言转任意 SQL”作为核心能力。
-
-### 3.2 不做执行型运维
-
-- Agent 不应承担重跑、修复、补数、回滚等动作；
-- 这些动作具有状态变更、幂等性、影响范围、审批和回滚风险；
-- 当前不把 shadow execution 作为需求；
-- 即使未来考虑实验空间，也不应成为当前 Data Agent 设计的基础。
-
-### 3.3 名称和路线优先考虑成熟实践
-
-- 不为了标新立异强行创造新类别；
-- DataOps Agent 本身没有被限定为“必须执行动作”；
-- 应优先研究市面成熟示例，判断哪些概念和实践可以复用；
-- “诊断型”与“DataOps”不是二元对立，最终名称和范围应依据实现难度、成熟案例和项目契合度决定。
-
-### 3.4 可信度结论是参考，不是真相
-
-- Agent 对“数据能不能信”的判断可能有误；
-- Agent 输出应作为参考和解释层；
-- Gate、数据事实和人工确认仍承担最终判定责任；
-- 是否纳入日常可信度问答，应依据实现可行性和难度评估。
-
-### 3.5 Agent 需要哪些数据暂后置
-
-- 具体读取 Airflow、Spark、DWD/DWS、ODS 日志还是基础设施状态；
-- 哪些数据通过结构化契约读取；
-- 哪些异常需要只读诊断探针；
-
-以上问题留到后续链路和 Agent 能力开发讨论。
-
-### 3.6 失误与工作记录应持久化
-
-用户当前倾向：
-
-- “失误记录”和“工作记录”值得持久化；
-- 即使记录可能引入幻觉、过期信息或被错误引用，仍认为收益大于风险；
-- 如何隔离权威数据与 Agent 自身记录，是后续需要讨论的问题。
-
-## 4. 当前候选定位
-
-### 4.1 共同认识
-
-无论最终叫什么，当前讨论中的 Agent 更接近：
-
-> 位于数仓主链路之外，读取运行、质量和诊断证据，帮助人理解批流不一致、任务失败和数据可信度的只读分析 Agent。
-
-### 4.2 名称候选
-
-| 候选 | 潜在优势 | 潜在风险 |
+| 层 | 权威来源 | 回答的问题 |
 |---|---|---|
-| DataOps Agent | 与成熟实践容易对齐，可复用概念多 | 容易被误解为执行型运维 |
-| 数仓可靠性诊断 Agent | 明确强调诊断和可信度 | 听上去可能弱化 DataOps 的流程特征 |
-| Data Incident Copilot | 贴近事故分析场景 | 弱化日常可信度查询和历史记录 |
+| 业务事实 | Generator + `content_groundtruth` | 原本发生了什么 |
+| 数仓事实 | Delta 批侧 DWD / DWS / verify | 按冻结口径算出了什么 |
+| 数据信任 | Gate v2 + `run_manifest` + `partition_status` | 某天、某表能否使用 |
+| 运行事实 | Airflow / Spark / Stream / Generator / 基础设施 | 本次链路是否实际运行、访问和处理了什么 |
+| Agent 解释 | Agent pipeline + LLM | 可能为什么、还缺什么证据、建议做哪些只读检查 |
 
-当前**不选定名称**。后续应结合成熟项目和实际功能范围比较。
+Agent 可以综合和解释上述证据，但不能把解释写成 Gate 已确认事实。
 
-## 5. 功能边界候选
+## 2. 已确认的架构决策
 
-### 5.1 可能包含
+### D1. 一次完整 Gate run 是一个默认分析单元
 
-- 批作业失败分诊：判断失败发生在哪一层；
-- Gate 结论解释：为什么 pass、限制、等待或阻断；
-- 批流对账差异性质分析；
-- 当前运行与最近正常运行的对比；
-- 事故证据时间线整理；
-- 可能原因排序与反证条件；
-- 只读排查步骤建议；
-- 历史相似事故检索；
-- 指标口径、限制和可信范围解释。
+- 默认 Case 覆盖一次完整 Gate run 的全部 Gate；
+- 不默认按单条 Gate Finding 拆分 Case；
+- `focus_finding_ids` 仅用于人工追问或调试；
+- 中间 `stage_guard` Gate 用于阻止错误继续向下游传播；
+- 最终 `stage=all/verify` Gate 用于创建完整 Agent Case；
+- 中间 Gate 失败可以形成前置失败 Case，不再重复解释全部 Gate。
 
-### 5.2 当前明确不包含
+### D2. 批与流使用不同质量时间单元
 
-- 任意 Text2SQL / 自由生成查询；
-- 重跑、补数、修复、回滚；
-- 修改 Gate 阈值、指标口径或契约版本；
-- 直接修改数仓、Kafka、Redis、Airflow 或生成器状态；
-- 自动替人发布、阻断或做业务决策；
-- 把推断内容伪装成已验证事实。
+- 事件日 `dt`：批侧完整 Gate suite 的权威审核单元；
+- 事件时间窗口：F-07 / Q-01 / U-04 等流指标的质量窗口；
+- micro-batch：流任务运行健康、输入覆盖和 checkpoint 推进的证据单元。
 
-## 6. 读写边界候选
+不得把任意 micro-batch 边界直接当作完整业务窗口。
 
-### 6.1 读取层级
+### D3. 必须建设完整 Agent service 与 pipeline
 
-| 层级 | 候选内容 | 状态 |
-|---|---|---|
-| R0 | `metric_dict`、`partition_status`、`run_manifest`、Gate 报告、契约版本 | 已有结构化产物 |
-| R1 | Airflow DAG/task、Spark application、运行时间、重试、退出码 | 待讨论 |
-| R2 | DWD/DWS 有界探测、空表、分区存在性、行数、异常样本 | 待讨论 |
-| R3 | Airflow / Spark / JVM / 容器日志 | 待讨论 |
-| R4 | Kafka、Redis、SeaweedFS、网络与资源状态 | 待讨论，可能超出首期 |
+不采用“先做脚本，以后再补服务边界”的路线。
 
-需要特别讨论：任务在 Gate 前失败时，R0 可能不完整；完全不读取运行层证据，Agent 难以覆盖用户提出的核心痛点。
+完整核心包括：
 
-### 6.2 写入边界
+- CLI 入口；
+- Agent pipeline；
+- Skill 机制；
+- 元数据数据库；
+- 六类证据采集；
+- 受控 Probe；
+- 持久状态、恢复、暂停和取消；
+- 报告和最小运行记录。
 
-当前讨论中的原则：
+### D4. 暂不建设 GraphRAG、Neo4j 和完整历史/事故域
 
-- 不写任何权威数仓表；
-- 不写 Gate 结论；
-- 不写 Airflow 控制状态；
-- 不触发执行动作；
-- Agent 自身的事故分析和工作记录可以持久化，但必须与权威数据明确隔离；
-- Agent 记录不得反向成为 Gate 或业务指标的事实来源。
+当前不做：
 
-## 7. 链路角色候选
+- GraphRAG；
+- Neo4j；
+- 事故实体图；
+- 历史案例检索；
+- 人工确认工作台；
+- GUI。
 
-Agent 不是批流数仓的关键路径组件：
+报告、原始证据和必要运行记录仍要持久化，为以后评估历史能力保留数据基础。
+
+### D5. Aegis 是可复用代码来源和架构参考
+
+允许：
+
+- 直接复制低耦合源码；
+- 轻量改造；
+- 参考 State、LangGraph、provider、LLM 输出、报告和 retry 设计。
+
+不得直接作为 CRT 正式领域对象的部分：
+
+- 通用 `DataQualityRule`；
+- 把 Gate artifact 伪装为 warehouse rule；
+- Aegis 的 pass/fail 作为 CRT 状态模型；
+- 通用 diagnosis / RCA Prompt 作为 CRT 领域语义；
+- 自动 remediation。
+
+正式工程采用选择性复制并保留 Apache-2.0 来源和许可记录，不直接依赖整个 Aegis package。
+
+本地参考源：
 
 ```text
-Generator → Kafka → ODS → DWD/DWS/Tier0
+/home/henry/projects/reference/aegis_dq/aegis-dq
+/home/henry/projects/reference/aegis_dq/crt-total-result.md
+```
+
+现有 Aegis CRT 适配链路已经验证了
+`Gate artifact → diagnosis → structured RCA → report`
+的方向，但它是原型输入链路，不是 `crt-agent/` 的正式领域模型。
+
+### D6. Skills 是领域能力的主要组织方式
+
+参考 `skills_sample` 的“触发条件 + 证据 + 有序排查 + 有边界脚本 + 报告要求”结构，但不复制其中的 Spark 领域内容。
+
+Agent pipeline 是运行容器，Skill 是可组合的诊断能力。
+
+### D7. 元数据与实体关系进入关系数据库
+
+表的数量、Gate 数量和关系规模不适合长期靠临时 JSON 管理。
+
+- 与 Airflow 共用 PostgreSQL 实例；
+- 使用独立 database，例如 `crt_agent`；
+- 使用独立用户和 migration；
+- 不复用 Airflow metadata 表；
+- 不需要图数据库。
+
+### D8. Gate 语义必须长期版本化
+
+Gate 算法由 Scala 代码定义；Gate 目标、输入输出、已知限制、状态含义、Skill 和 Probe 映射进入版本化数据库。
+
+临时 JSON、单篇 Markdown 或 Prompt 都不是长期 Gate 语义权威。
+
+### D9. 六类证据全部纳入正式架构
+
+正式证据范围：
+
+1. Gate 结果与直接证据；
+2. 组件运行状态；
+3. 目录与 planned / observed lineage；
+4. Gate 与业务语义；
+5. 受控 Probe；
+6. 历史案例与人工结论接口。
+
+其中历史/人工证据当前只保留接口，不建设领域功能。
+
+### D10. observed lineage 属于首期能力
+
+不能把运行时血缘后置到“以后再看”。
+
+优先在 CRT 自己的数据访问边界记录真实读写：
+
+- `DeltaIO.read/write`；
+- Kafka 输入；
+- 种子文件读取；
+- Spark application / stage 摘要；
+- 运行 ID 和数据集 ID。
+
+未来可按 OpenLineage 形状输出，但不引入 Marquez 或图数据库。
+
+### D11. Probe 结果是原始证据
+
+- Probe 属于一次 Case；
+- 保存查询、参数、范围、耗时、行数、截断、错误和原始结果引用；
+- Probe 结果不直接等于事实或假设；
+- 派生事实必须引用原始 Probe。
+
+### D12. 报告必须带来源语义和权威级别
+
+每个报告/证据对象至少声明：
+
+- `report_type`；
+- `authority`；
+- `source`；
+- `run_id` / `dt` / 时间窗口；
+- `schema_version`；
+- `generated_at`；
+- `upstream_refs`；
+- `contract_hash`。
+
+LLM 可以根据元数据权衡相关性，但不能自行改写权威等级。
+
+### D13. Agent 必须有持久状态和恢复能力
+
+首期必须具备：
+
+- 节点级状态保存；
+- 进程重启后恢复；
+- 暂停、恢复、取消；
+- provider 超时与重试；
+- 恢复幂等；
+- 状态 schema 版本。
+
+该能力属于 Agent 基本素质，不属于事故或审计领域。
+
+### D14. 首期只做 CLI
+
+首期正式入口为 CLI：
+
+```text
+crt-agent run
+crt-agent status
+crt-agent inspect
+crt-agent resume
+crt-agent cancel
+```
+
+不开发 GUI。内部 HTTP API 可后续增加，但不能成为首期阻塞。
+
+### D15. 不新增基础设施组件
+
+- 元数据、Case、checkpoint、证据索引放现有 PostgreSQL；
+- 完整报告、Probe 原始结果和大证据放现有 SeaweedFS；
+- 不新增数据库、对象存储或图数据库。
+
+### D16. 一次开发完整核心，不做功能残缺的 MVP
+
+开发顺序可以存在依赖关系，但目标架构一次设计完整。
+
+核心必须具备：
+
+- 完整 service/pipeline；
+- 六类证据接口；
+- observed lineage；
+- Skills；
+- 持久状态和中断恢复；
+- Gate/流窗口时间模型；
+- 受控 Probe；
+- 无 LLM 事实报告；
+- 有 LLM 分析和人工验收。
+
+不要求首期建设历史、事故、GUI、GraphRAG 和自动修复。
+
+### D17. 人工判断 LLM 语义质量
+
+自动代码只负责机械检查：
+
+- JSON / Schema；
+- evidence ref 是否存在；
+- 是否引用越权数据集；
+- 是否包含禁止动作；
+- 必填字段是否齐全。
+
+代码和第二个 LLM 都不负责判断“推理是否真的有道理”。
+
+语义质量由人工阅读报告判断。普通格式错误可重试一次；语义不合格时保留事实报告并人工忽略 LLM 部分，不建设 LLM-as-judge。
+
+## 3. 目标拓扑
+
+```text
+CLI
+  │
+  ▼
+Agent Service
+  ├─ Case Builder
+  ├─ Persistent State / Checkpoint
+  ├─ Skill Router
+  └─ Report / Run Artifact
+          │
+          ▼
+    Evidence Collection
+   ┌──────┬────────┬────────┬────────┬────────┐
+   ▼      ▼        ▼        ▼        ▼        ▼
+ Gate   Runtime  Catalog   Semantics Probe  History
+ 事实    状态      /血缘      知识      结果    interface
+   └──────┴────────┴────────┴────────┴────────┘
                          │
                          ▼
-                        Gate
+                   Evidence Bundle
                          │
-              manifest / partition_status / reports
+                         ▼
+                  Deterministic Facts
                          │
-                ┌────────┴────────┐
-                ▼                 ▼
-              看板/人工       Agent 只读分析
-                                     │
-                                     ▼
-                              诊断、解释、建议
+                         ▼
+                Evidence Sufficiency
+                         │
+              ┌──────────┴──────────┐
+              ▼                     ▼
+         Facts-only Report      Skill / LLM Analysis
+                                    │
+                              Mechanical Validation
+                                    │
+                                    ▼
+                            JSON / Markdown Report
 ```
 
-候选角色：
+## 4. 时间模型
 
-- 主链路旁路消费者；
-- Agent 不可用不影响数仓运行；
-- Agent 输出不成为下游计算依赖；
-- Airflow 负责执行，Gate 负责判定，Agent 负责解释和引导排查。
+### 4.1 批侧
 
-## 8. 开放问题
+- 权威单元：`dt`；
+- 输入：完整 Gate run；
+- 输出：日级事实报告、候选解释和缺失证据；
+- 不按单条 Gate 重复创建 Case。
 
-1. 最终名称采用成熟 DataOps 概念，还是采用更精确的可靠性/诊断描述？
-2. 首期重点是事故诊断，还是同时覆盖日常“数据能不能信”的解释？
-3. 任务在 Gate 前失败时，Agent 需要哪些运行元数据和日志证据？
-4. 明细数据采用自由查询还是固定只读诊断探针？
-5. Agent 工作记录应保存哪些内容，如何区分事实、推断、建议和最终人工结论？
-6. 如何评估 Agent 的诊断正确性、引用完整性和幻觉率？
-7. 如何检索历史事故，同时避免过期记录误导当前判断？
-8. Agent 与现有 Gate、Airflow、看板、语义层之间的权威关系如何保持清晰？
+### 4.2 流指标窗口
 
-## 9. 当前结论状态
+| 指标 | 当前窗口 |
+|---|---|
+| F-07 热度 | 1 小时 / 24 小时滚动事件时间窗口 |
+| Q-01 作弊 | A1 60 秒；A2 5 秒 |
+| U-04 在线 | 最近 15 分钟 |
 
-- 可以继续进行 Data Agent 的产品与工程讨论；
-- 当前方向明显偏向“只读分析与诊断”，但不是最终命名；
-- Text2SQL、执行型运维和 shadow execution 当前不作为需求；
-- 具体数据范围、实现链路和记录机制尚未定案。
+当前明确关联的流 Gate 只有 `RC-2-02`，对应 F-07；其他 Gate 通过 ODS 间接依赖流输入。Q-01、U-04 当前没有专用 Gate。
 
----
+### 4.3 micro-batch 运行证据
 
-## 10. 候选技术架构（2026-10-27 补充，非定案）
+每个 micro-batch 记录：
 
-### 10.1 讨论基线
+- query ID；
+- batch ID；
+- 开始结束时间；
+- 输入和处理行数；
+- 事件时间最小/最大值；
+- Kafka partition / offset；
+- checkpoint 推进；
+- 积压、失败和重试。
 
-当前更完整的架构候选不是单一的 LangGraph 或 Neo4j，而是：
+micro-batch 运行证据不直接形成业务正确性结论。
+
+### 4.4 当前实现事实
+
+当前 StreamApp 的 Kafka→ODS 和 ODS→Tier0 都使用 `foreachBatch`，**没有配置 Spark watermark**。
+
+Tier0 以本批最大 `event_ts` 作为 anchor，重算最近 24 小时 ODS。因此：
+
+- microbatch 边界不是完整业务窗口；
+- `computed_at` 不是天然水位；
+- 迟到数据可能在后续快照中改变结果；
+- 流质量必须显式记录窗口完成条件和允许迟到量；
+- 不能把被批次边界截断的数据直接判成业务错误。
+
+## 5. 六类证据
+
+### E1. Gate 结果
+
+来源：
+
+- `ops/run_manifest`；
+- `ops/reports/run_id=.../gate-report.json`；
+- `ops/partition_status`。
+
+用途：权威 Finding、规则事实、Case 入口和信任摘要。
+
+### E2. 组件运行状态
+
+来源：
+
+- Airflow；
+- Spark History Server / event log；
+- Stream 日志、checkpoint 和查询进度；
+- Generator run manifest；
+- Kafka / Redis / SeaweedFS 状态。
+
+用途：判断失败阶段、运行完整性、输入覆盖和实际执行情况。
+
+### E3. 目录与血缘
+
+- relational catalog 保存 Dataset、alias、Gate mapping 和 Skill mapping；
+- planned lineage 表示设计依赖；
+- observed lineage 表示实际读写；
+- 两者共享边结构，但来源和语义必须分开。
+
+### E4. Gate 与业务语义
+
+- Gate 算法来自代码；
+- Gate 元数据进入版本化数据库；
+- 指标语义来自 `semantic/metric_dict`；
+- 每个 Gate 关联 Skill、required evidence、allowed probe 和 known limitations。
+
+### E5. Probe
+
+- 通过只读查询入口执行固定 Probe；
+- 不接受任意 Text2SQL；
+- 结果作为 Case 的原始证据；
+- 大结果进入 SeaweedFS，小索引进入 PostgreSQL。
+
+### E6. 历史与人工结论
+
+首期只保留接口，不建设历史案例和人工确认工作流。
+
+## 6. 数据库职责
+
+建议使用与 Airflow 相同的 PostgreSQL 实例、独立 `crt_agent` database。
+
+核心表：
 
 ```text
-Web / CLI / Alert
-        │
-        ▼
-FastAPI
-        │
-        ▼
-LangGraph：问题路由 / 证据计划 / 校验 / 假设 / 报告
-        │
-        ├─ 精确工具：Delta / DuckDB / Airflow / Spark / Logs
-        └─ 历史知识：Neo4j / 全文 / 向量 / 人工记录
-        │
-        ▼
-结构化诊断报告 + 工作记录
+dataset
+dataset_alias
+dataset_schema
+gate_definition
+gate_version
+gate_dataset_map
+gate_limitation
+skill
+skill_version
+gate_skill_map
+lineage_edge
+quality_window
+component_run
+runtime_signal
+probe_definition
+probe_execution
+agent_case
+agent_checkpoint
+agent_report_index
+observed_dataset_access
 ```
 
-候选分层：
+数据库保存关系和索引，不保存大段原始 JSON、日志和样本。
 
-| 层 | 候选技术 | 作用 |
-|---|---|---|
-| API | FastAPI + Pydantic | Agent 服务、请求校验、流式输出 |
-| 工作流 | LangGraph | 问题路由、状态机、分支、重试、人工补充 |
-| 图与关系 | Neo4j | 血缘、事故、证据、假设、工作记录关系 |
-| 工作流状态 | PostgreSQL；本地早期可 SQLite | checkpointer、会话、事故生命周期 |
-| 轻量数据探测 | DuckDB + pyarrow / deltalake | 无需启动 Spark 的只读检查 |
-| 数仓事实 | 现有 Delta Lake / Spark | 指标、分区、明细与对账真值 |
-| 调度事实 | Airflow REST API | DAG/task 运行状态、重试、日志入口 |
-| 文档与报告 | SeaweedFS / S3 | Gate 报告、日志切片、事故复盘、附件 |
-| 模型接入 | OpenAI-compatible 抽象 | 避免绑定单一模型供应商 |
-| 观测 | LangSmith / Langfuse / OpenTelemetry 候选 | 节点、工具、token 与失败追踪 |
-| 测试 | pytest + incident fixtures | 故障分类、证据引用和诊断回归 |
+## 7. Skills
 
-以上技术栈仍是候选组合，不代表已经引入 PostgreSQL、DuckDB 或向量索引。
-
-### 10.2 为什么讨论 DuckDB + Delta
-
-DuckDB 与 Delta 结合，首先解决的不是“批流一致性计算”，而是：
-
-> **Agent 如何低成本、只读地检查同一份数仓事实，而不必为每个问题启动 Spark。**
-
-候选价值：
-
-1. **沿用既有事实源**：直接读取 Delta 或 Delta 对应的 Parquet 数据，不把数仓重新复制进 Agent 数据库；
-2. **降低探针成本**：查分区是否存在、行数、空值、重复量、时间范围和小样本时，可以避免 Spark 启动与容器调度开销；
-3. **适合交互式诊断**：一个失败问题通常需要多次小范围检查和比较，轻量查询引擎更适合这种节奏；
-4. **便于固定读取版本**：分析某次 Run 时应绑定 Delta 版本或时间点，避免一边排查一边读到后续写入；
-5. **支持本地分析生态**：DuckDB、Arrow、parquet 与 Python 工具链连接自然。
-
-需要明确的限制：
-
-- DuckDB **不是批侧真值计算器**，不能替代 BatchApp、DWS 构建或 V-01/V-02；
-- 不适合大范围扫描、复杂 Spark 语义或高并发；
-- 读取 Delta 时需关注事务快照、时间旅行和读写并发一致性；
-- 如果 Agent 自己复制一套指标 SQL，会重新引入口径漂移；
-- 轻量探针只能回答“现场数字是什么”，不能自行宣布“批流计算错误”。
-
-因此 DuckDB 的合理候选角色是 **只读证据探针**，而不是第二个数仓引擎。
-
-### 10.3 为什么讨论 Neo4j 检索
-
-Neo4j 进入讨论，主要是因为事故诊断具有天然的多跳关系：
+每个 Skill 自包含：
 
 ```text
-Run → Task → Dataset → 上游 Dataset
-Incident → Evidence → Hypothesis
-GateResult → Dataset
-WorkRecord → Incident
-HistoricalCase → Similar Evidence / Different Root Cause
+SKILL.md
+- 名称和触发条件
+- 必需 / 可选 / 禁止证据
+- 有序诊断路径
+- 允许 Probe
+- 证据不足时的行为
+- 报告要求
+
+scripts/
+- 有界、只读、可审计的采集器或 Probe
 ```
 
-候选检索方式：
+初始 Skill 分类：
 
-1. **精确图遍历**：当前 Run 的失败节点、上下游、相关 Gate、受影响分区；
-2. **全文/标识符检索**：按 run_id、gate_id、表名、指标编号；
-3. **向量检索**：历史事故叙述、人工复盘和 Runbook；
-4. **图扩展**：向量召回后补充相关事故、证据、解决记录和同类失败；
-5. **混合检索**：元数据过滤 + 全文 + 向量 + 图扩展，最后可选 rerank。
+- Gate 专项：消费配对、曝光守恒、来源链、DIM 解析、归因对账、热度对账；
+- 组件专项：Airflow 阶段失败、Spark 作业失败、流窗口异常、Kafka lag；
+- 通用流程：事实汇总、缺证判断、报告生成。
 
-但“所有检索都由 Neo4j 承担”不是必然结论：
+Skill 内容按 CRT 实际需要编写，不直接复制 `skills_sample` 的 Spark 领域判断。
 
-- Neo4j 更适合关系遍历；
-- 全文与向量可以放在 Neo4j，也可以使用独立检索组件；
-- 当前知识索引尚未设计，过早确定检索存储会反向限制文档与事故记录模型；
-- 当前事故事实必须走结构化精确查询，不能靠 RAG 猜测。
-
-### 10.4 当前技术方向判断
-
-最可能的候选方向是：
+## 8. Pipeline
 
 ```text
-LangGraph 管工作流
-Neo4j 管关系与历史上下文
-Postgres 管工作状态
-Object Storage 管原始报告与文档
-Delta / Airflow / Logs 作为事实源
-DuckDB 作为轻量只读探针
-RAG 作为历史经验与潜在纠错机制
+create_case
+→ resolve_skills
+→ collect_evidence
+→ normalize_evidence
+→ build_deterministic_facts
+→ assess_evidence_sufficiency
+├─ 事实足够 → render_facts_only
+├─ 缺证据   → run_allowed_probe → reassess
+└─ 可分析   → llm_analyze → validate_contract → render_report
 ```
 
-该组合目前只是讨论基线，后续仍需根据 Agent 功能和数据范围裁剪。
+约束：
 
----
+- 外部 I/O provider async；
+- Skill 和 Gate 决定必需证据；
+- LLM 只接收经过筛选的 FactSheet 和少量原始样本；
+- 全量证据持久化，但避免把大 JSON 全部塞入上下文；
+- 每次节点后保存 checkpoint；
+- 人工可 pause / resume / cancel；
+- 中断恢复必须幂等。
 
-## 11. 历史案例的作用
+## 9. Aegis 复用边界
 
-### 11.1 用户初步判断
+建议直接移植：
 
-> 历史案例的主要作用应当是提供纠正现有结果潜在错误的可能性。
+- LLM provider；
+- retry；
+- pricing；
+- JSON 解析基础工具；
+- Rich / CLI 输出基础；
+- 部分报告和 server 外壳。
 
-这个判断与“历史案例仅用于参考过去怎么解决”不同，重点在 **纠错与反证**。
+建议参考后重写：
 
-### 11.2 候选理解
+- LangGraph 编排；
+- State；
+- provider 接口；
+- structured diagnosis / RCA；
+- report 模型；
+- analysis validation。
 
-历史案例可能承担以下作用：
+不移植：
 
-- 当前 Agent 已形成初步结论后，检索相似历史事故，检查是否有不同根因；
-- 查找“症状相似但结论曾经错误”的案例；
-- 提醒当前诊断可能遗漏的证据；
-- 提供已有反例，降低过早收敛到单一假设的风险；
-- 在用户追问时补充历史解决经验，但不直接替代当前事实。
+- 通用 Rule DSL；
+- WarehouseAdapter 规则执行语义；
+- pass/fail 主状态；
+- 自动 remediation；
+- LLM-as-judge。
 
-因此，RAG 的候选定位可以是：
+## 10. 持久化布局
 
-> **先支持当前证据链，再挑战当前证据链。**
+PostgreSQL：
 
-历史案例不能覆盖当前 Run 的事实，也不能因为“以前是某原因”就推断“这次也是同一原因”。
+- Case；
+- checkpoint；
+- 报告索引；
+- 证据引用；
+- Catalog / Gate / Skill；
+- Probe 元数据。
 
-### 11.3 尚待讨论
+SeaweedFS：
 
-- 如何从历史案例中检索“不同根因”而不是只检索语义相似；
-- 未验证案例是否可以进入纠错检索；
-- 历史案例如何标记适用版本、数据范围和失效条件；
-- Agent 如何表达“历史案例提示当前结论可能错误”，而不制造新的伪因果。
+```text
+agent/
+  runs/<case_id>/report.json
+  runs/<case_id>/report.md
+  runs/<case_id>/evidence/...
+  runs/<case_id>/probes/...
+  runs/<case_id>/runtime/...
+```
 
----
+不新增组件。
 
-## 12. “分诊”是什么
+## 11. 不建设项
 
-“分诊”在此处不是复杂的自治 Agent，也不是医疗语义，而是：
+- Text2SQL；
+- 自动修复 SQL；
+- 自动重跑、补数、回滚；
+- 修改 Gate、Airflow、Delta 或 Redis 权威状态；
+- GUI；
+- GraphRAG / Neo4j；
+- 事故实体图；
+- 历史案例产品和人工确认工作台。
 
-> **在开始取数和分析前，先判断用户当前问的是哪类问题，并选择对应的证据路径。**
+## 12. 工程骨架
 
-候选问题类型：
+目录入口：`crt-agent/`。
 
-| 类型 | 示例 | 首要证据 |
-|---|---|---|
-| 当前事故 | 凌晨为什么失败 | Airflow、Spark、日志、Run |
-| 数据可信度 | 10-18 的 DWS 能不能用 | Gate、partition_status、manifest |
-| 批流差异 | V-02 为什么不是 0 | 快照、V-02、口径版本、输入 |
-| 历史经验 | 以前类似问题怎么查 | 历史案例、Runbook |
-| 指标解释 | 为什么这个指标这么算 | 指标字典、口径 |
-| 信息不足/越界 | 缺少运行标识或要求执行动作 | 追问或拒答 |
+机械基础层已建立，职责见 `crt-agent/README.md`。核心领域契约、State、证据充分性、Gate Skill 和主 pipeline 仍由用户主导实现。
 
-它可以只是一个分类节点、规则路由或少量 LLM 分类，不一定需要独立工作流。
+## 13. 验收方向
 
-分诊的主要目的：
+完整 Agent 核心的第一轮验收应覆盖：
 
-- 防止所有问题都进入 RAG；
-- 防止历史经验先于当前事实；
-- 明确哪些问题需要运行元数据、哪些只需要 Gate、哪些只需要文档；
-- 明确 Agent 是否缺少足够证据。
+- 一次完整 Gate run 全部进入 Case；
+- 日级批质量与流窗口质量分开；
+- 无 LLM 时生成完整事实报告；
+- LLM 只生成候选解释；
+- 每个结论有 evidence refs；
+- Probe 原始结果可追溯；
+- observed lineage 能说明实际读写；
+- checkpoint 可恢复；
+- 暂停、恢复和取消可执行；
+- 报告写入 PostgreSQL 索引和 SeaweedFS 对象。
 
----
+## 14. 变更记录
 
-## 13. 工作记录与人工确认
-
-“人工确认”不应理解为要求人持续盯守。
-
-候选方式是：
-
-- Agent 自动保存事实、工具调用、证据、假设和报告草稿；
-- 记录默认标记为 `machine_generated/unverified`；
-- 人不必持续审核；
-- 当人工主动修正、补充或确认时，再记录 `human_verified`；
-- 历史检索可以按可信级别过滤，而不是强迫所有记录先人工审核；
-- 未确认记录仍可帮助排查，但不能被描述为已确定经验。
-
-这样可降低个人项目的人工负担，同时保留记录可信度差异。
-
-## 14. 知识索引暂后置
-
-当前不设计知识索引的最终形态。先保留以下约束：
-
-- 当前事故事实与历史知识必须分开；
-- 原始文档和报告应保留来源、时间、Run、契约版本与可信级别；
-- 后续再决定全文、向量、图扩展分别使用什么存储；
-- 在知识索引设计前，不把历史案例纳入权威结论链路。
-
-## 15. 下一次会话的入口
-
-新窗口若继续 Data Agent：
-
-1. 先读 `AGENTS.md` §0、§5.4、§7 和本文第 0 节；
-2. 保持“讨论优先”，不要从当前候选栈直接推断实现方案；
-3. 仍需讨论：正式名称、首期问题类型、运行数据读取范围、DuckDB 探针规划、事故记录结构、
-   人工确认时机、历史案例与 RAG 的纠错边界；
-4. 若用户要求进入开发，则先重新确认需求、边界、数据源和验收口径；
-5. 任何执行型能力都必须单独提出并获得用户明确授权，不能从“只读诊断”自然外推。
-
+| 日期 | 变更 |
+|---|---|
+| 2026-11-26 | 初版架构决策基线：完整 Agent service、Skills、关系数据库、六类证据、observed lineage、流批时间模型、持久状态、CLI 和现有基础设施复用 |
+| 2026-11-27 | 实现机械基础层：LLM provider/retry/pricing、HTTP 边界、Airflow/Spark/Generator 读取、PostgreSQL/S3 适配、报告渲染、Skill 发现、CLI 和测试工具；核心领域层仍未实现 |

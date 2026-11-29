@@ -1,0 +1,6 @@
+"""持久化适配器。"""
+
+from .database import Base, Database, build_database
+from .object_store import ObjectStore, build_object_store
+
+__all__ = ["Base", "Database", "ObjectStore", "build_database", "build_object_store"]

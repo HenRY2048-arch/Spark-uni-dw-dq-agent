@@ -41,12 +41,13 @@ infra/scripts/run_observability.sh
 http://localhost:8501
 ```
 
-应用只读四处：
+应用只读以下 Delta/对象：
 
+- `ods/events`、`ods/groundtruth`；
+- `dim/*`、`dwd/*`、`dws/*`；
+- `verify/*`、`semantic/metric_dict`、`ops/*`；
 - SeaweedFS Filer 上的 observation JSON；
-- `s3://crt-lake/dws/content_daily`；
-- `s3://crt-lake/dws/channel_hourly`；
-- `s3://crt-lake/ops/partition_status`。
+- 趋势页使用的 `dws/content_daily` 与 `dws/channel_hourly`。
 
 ## 实现结构
 
@@ -72,9 +73,13 @@ Python 会重新执行对应查询，并把新的 Plotly 图表和 DataFrame 推
 
 ## 页面范围
 
-1. 运行总览：observation JSON 的层表行数、事件类型、V-01/V-02 KPI；
-2. 核心趋势：`content_daily` 日漏斗和 CTR、`channel_hourly` 渠道差异；
-3. Gate / 分区信任：最新 Gate 明细和 `partition_status` 的 `publish_final`。
+1. **表浏览**：选择 ODS / 真值 / DIM / DWD / DWS / verify / semantic 表；
+   查看 Schema、按 `dt/hour` 过滤、选列、排序、限制行数和下载预览 CSV；
+2. 运行总览：observation JSON 的层表行数、事件类型、V-01/V-02 KPI；
+3. 核心趋势：`content_daily` 日漏斗和 CTR、`channel_hourly` 渠道差异；
+4. Gate / 分区信任：最新 Gate 明细和 `partition_status` 的 `publish_final`。
+
+表浏览直接通过 `deltalake` 读取 Delta 逻辑表，不要求打开 `_delta_log` 或下载 Parquet 文件。
 
 ## 与 Data Agent 的关系
 
@@ -95,4 +100,6 @@ Python 会重新执行对应查询，并把新的 Plotly 图表和 DataFrame 推
 - Agent 的权威真值来源。
 
 其中可复用的部分只有底层只读访问能力，例如“读取指定分区状态”“读取某日 DWS 聚合”。
-是否将这些能力工具化给 Agent，属于后续独立架构决策，不能从当前页面自然外推。
+Data Agent 的正式边界已由
+`project_specs/data_agent/Data_Agent_Discussion.md` 决定：Agent 可通过自己的 provider / Probe
+使用受控只读能力，但本 Observer 仍不是 Agent 服务、记忆、事故模型或权威事实源。

@@ -88,6 +88,6 @@ docker compose -f infra/airflow/docker-compose.yml down
 
 ## 注意
 
-- `gate_dr` 使用 `--wait`，G1（上游未到）由 Gate 内部等待/重试，超时后退出 1；Airflow 不再重复重试。
+- `gate_dr` 只检查目标日输入是否存在；当前 Gate 不再包含水位等待规则。
 - G2 不阻断 DAG，但 `ops/partition_status` 为 `pass_with_limitations`，`publish_final=false`。
 - `crt_weekly_vacuum` 默认不调度；先确认 `verify/*` 通过、保留期符合预期，再手动触发。

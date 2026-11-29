@@ -120,7 +120,7 @@ infra/scripts/run_warehouse.sh com.hub.app.VerifyApp --days "$DAYS"
 
 echo "[observation] gate target=$TARGET_DT"
 infra/scripts/run_warehouse.sh \
-  com.hub.app.GateApp --stage all --dt "$TARGET_DT" --days "$DAYS"
+  com.hub.app.GateApp --stage all --dt "$TARGET_DT"
 
 echo "[observation] report"
 CRT_GENERATOR_RUN_NAME="$RUN_NAME" infra/scripts/observe_warehouse.sh

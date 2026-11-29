@@ -1,0 +1,6 @@
+# 仅由 up.sh 短暂使用：允许登记/更新 Delta 元数据。
+# up.sh 完成注册后会立即用标准 compose 重建 Trino，并恢复只读访问控制。
+services:
+  trino:
+    volumes:
+      - ./etc/access-control-allow-all.properties:/etc/trino/access-control.properties:ro

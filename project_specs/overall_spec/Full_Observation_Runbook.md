@@ -1,13 +1,58 @@
 # 数仓全链路观测手册
 
+> **文档类型：唯一执行教程（Runbook / Tutorial）。** 面向第一次或低频执行整体观测的人；按步骤操作，不作为口径或字段的权威定义。
+> 其他文档只允许提供命令、参数、状态和排错索引，不再复制这里的执行顺序。
+>
 > 本文回答一个具体问题：**从当前状态开始，每执行一次观测，按什么顺序做什么，
 > 每一步应该看到什么，才能确认数仓真的完整跑完。**
 >
 > 适用对象：本机 WSL2 + Docker Desktop。所有运行负载都在容器中，宿主只保留命令入口。
 >
 > 本文不修改任何指标口径。口径以 `Metric_Definitions.md` 为准。
+>
+> 版本：v1.3（2026-11-19）｜唯一教程入口；新增 Trino/DBeaver 步骤和完整重置流程。
 
 ---
+
+## 0. 先看这里：标准观测只需一条命令
+
+如果你的目标是“用正常数据完整跑一次并拿报告”，不要先读完整手册。直接执行：
+
+```bash
+cd /home/henry/projects/Community_Real_Time
+
+PROFILE=observation-normal \
+RUN_NAME="observation-normal-$(date +%Y%m%d-%H%M%S)" \
+DAYS=2 \
+TARGET_DT=auto \
+infra/scripts/run_observation.sh
+```
+
+成功时检查三件事：
+
+1. 终端出现 `[observation] completed: <RUN_NAME>`；
+2. Gate 整体为 `pass` 或 `pass_with_limitations`，不是 `blocked`；
+3. 输出包含 `OBSERVATION_JSON s3a://crt-lake/ops/reports/observations/...`。
+
+需要直接浏览 ODS、真值、DIM、DWD、DWS 表时：
+
+```bash
+infra/scripts/run_observability.sh
+# http://localhost:8501 → 表浏览
+```
+
+按目标选择后续内容：
+
+| 你的情况 | 去哪里 |
+|---|---|
+| 一条命令已成功 | 到这里即可结束 |
+| 需要 DBeaver / 跨表 SQL | §5.14（必须先有 Delta 数据） |
+| 想看每一步做了什么 | §5 逐步执行 SOP |
+| 一条命令失败 | §9 常见失败与恢复 |
+| 需要故障数据/压力数据 | §4.2 / §4.3 |
+| 要从全空环境重建 | §10 干净基线流程 |
+
+> 下面的状态机、参数和逐步说明是**排错与理解材料**，不是每次运行的必读前置。
 
 ## 1. 两种运行模式
 
@@ -23,16 +68,15 @@
 
 ### 1.2 干净基线
 
-清空 Kafka、S3、Redis，生成一组全新数据。
+清空全部 CRT 运行态，生成一组全新数据。完整清单见 §10。
 
 - 适合形成第一份正式演示基线；
-- 会删除所有容器数据卷；
-- 建议先把 `RealTime/data_files/` 移动到带时间戳的备份目录；
+- 会删除 Kafka、Delta、Redis、Airflow、HMS、生成器状态和日志；
 - 不要在只需要调试 Agent 时重复做干净基线。
 
 ---
 
-## 2. 全过程状态机
+## 2. 全过程状态机（排错时参考）
 
 一次标准观测应当依次经过：
 
@@ -62,13 +106,13 @@ STOPPED
 | `ODS_DRAINED` | 生成器退出后等待流作业继续消费 15–30 秒，日志无持续新批次 |
 | `BATCH_DONE` | DIM 3 表、DWD 7 表、DWS 11 表、semantic 40 行全部产出 |
 | `VERIFY_DONE` | V-01、V-02 表存在且行数可解释 |
-| `GATE_DONE` | 目标日 20 条 Gate 全部执行；manifest/status/report 已写出 |
+| `GATE_DONE` | 目标日 9 条 Gate 全部执行；manifest/status/report 已写出 |
 | `OBSERVED` | 产生 `ops/reports/observations/*.json`，控制台打印完整汇总 |
 | `STOPPED` | stream/generator 已停止；Airflow 可按需保留，DAG 保持暂停 |
 
 ---
 
-## 3. 每次运行前必须确认的四个参数
+## 3. 可选参数（标准运行使用默认值即可）
 
 建议每次先设置：
 
@@ -115,19 +159,11 @@ docker compose -f infra/docker-compose.yml rm -f stream generator 2>/dev/null ||
 
 ---
 
-## 4. 推荐方式：一条命令跑完整观测
+## 4. 一条命令的可选分支
 
-### 4.1 正常运行
+### 4.1 标准运行的常用选项
 
-```bash
-cd /home/henry/projects/Community_Real_Time
-
-PROFILE=observation-normal \
-RUN_NAME="observation-normal-$(date +%Y%m%d-%H%M%S)" \
-DAYS=3 \
-TARGET_DT=auto \
-infra/scripts/run_observation.sh
-```
+直接使用 §0 的命令。只有需要改变行为时再加下列变量：
 
 默认 `STREAM_RESET=false`，续用现有 checkpoint。干净环境首次运行或明确要重放 Kafka 时加：
 
@@ -543,17 +579,14 @@ LATEST_COMPLETE_DT=YYYY-MM-DD
 TARGET_DT=2026-10-29   # 替换为 LATEST_COMPLETE_DT
 
 infra/scripts/run_warehouse.sh \
-  com.hub.app.GateApp --stage all --dt "$TARGET_DT" --days 3
+  com.hub.app.GateApp --stage all --dt "$TARGET_DT"
 ```
 
-预期打印 20 条 `[GATE]`：
+预期打印 9 条 `[GATE]`：
 
-- DR 5 条；
-- IV 4 条；
-- CV 3 条；
-- QL 3 条；
+- DR 1 条；
+- IV 6 条；
 - RC 2 条；
-- FX 3 条。
 
 最后：
 
@@ -571,11 +604,19 @@ infra/scripts/run_warehouse.sh \
 
 通过条件：
 
-1. 20 条都有 status/action；
-2. `ops/run_manifest` 增加 20 行；
+1. 9 条都有 status/action；
+2. `ops/run_manifest` 增加 9 行；
 3. `ops/partition_status` 覆盖 28 张规范表；
 4. `pass_with_limitations` 的限制能在 detail/limitations 中解释；
 5. `publish_final=false` 的表不得被下游当成定稿数据。
+
+检查最近一次完整 Gate run 是否严格只包含 9 条规则：
+
+```bash
+infra/scripts/run_shell.sh /opt/crt/infra/scripts/verify_gate_v2.scala
+```
+
+预期最后输出 `GATE_V2_RULE_SET_OK`。
 
 ### 5.12 第 12 步：生成整体观测报告
 
@@ -635,6 +676,85 @@ docker compose -f infra/docker-compose.yml ps -a
 docker compose -f infra/airflow/docker-compose.yml ps -a
 docker exec crt-airflow-airflow-scheduler-1 airflow dags list
 ```
+
+### 5.14 第 14 步：启动 Trino 和 DBeaver 查询面
+
+这一步必须在至少一轮 Batch 完成后执行。Trino 不生成数据，只登记并查询
+`s3a://crt-lake/` 中已经存在的 Delta 表。
+
+前置检查：
+
+```bash
+docker network inspect crt_default
+docker compose -f infra/docker-compose.yml ps
+infra/scripts/run_shell.sh /opt/crt/infra/scripts/check_ods.scala
+```
+
+启动：
+
+```bash
+bash infra/trino/up.sh
+```
+
+成功时会看到：
+
+```text
+registered=30 skipped=0 total=30
+[schemas]
+  dim: 3
+  dwd: 7
+  dws: 11
+  ods: 2
+  ops: 2
+  semantic: 1
+  tier0: 2
+  verify: 2
+[cross-table sample]
+```
+
+脚本分两个阶段：
+
+1. maintenance 实例创建 schema、登记 30 张表；
+2. 重建为严格只读实例，再执行查询验收。
+
+最终只允许 `SHOW/DESCRIBE/SELECT`。`CREATE/INSERT/DELETE/DROP/VACUUM` 会被拒绝。
+
+DBeaver 连接：
+
+1. 新建 Trino 连接；
+2. JDBC URL 填 `jdbc:trino://localhost:8081`；
+3. Catalog 填 `delta_lake`，Schema 留空；
+4. Username 填 `crt`，Password 留空；
+5. 点击 `Test Connection`；
+6. 在左侧展开 `delta_lake`，浏览 8 个 Schema。
+
+跨表查询：
+
+```sql
+SELECT
+    e.dt,
+    e.user_id,
+    u.level,
+    e.item_id,
+    i.category
+FROM delta_lake.dwd.exposure e
+JOIN delta_lake.dim."user" u
+  ON e.user_id = u.user_id
+JOIN delta_lake.dim.item i
+  ON e.item_id = i.item_id
+ORDER BY e.dt DESC
+LIMIT 100;
+```
+
+`user` 是 SQL 保留字，必须写成 `delta_lake.dim."user"`。
+
+停止但保留登记结果：
+
+```bash
+bash infra/trino/down.sh
+```
+
+如果需要回到完全未运行状态，继续执行 §10。
 
 ---
 
@@ -722,14 +842,12 @@ docker exec crt-airflow-airflow-scheduler-1 airflow dags list
 
 硬错误，不能继续使用该分区。典型原因：
 
-- IV 守恒失败；
-- CV 口径越界；
-- 字典结构错误；
+- IV 曝光展开、来源链、消费配对、DIM 解析或 DWS 守恒失败；
 - V-01 低于下限。
 
-### 8.4 `wait`
+### 8.4 输入缺失
 
-上游数据水位未到。当前日常用 `--wait`；历史日应按 limitation 或重新补数处理。
+目标日 `ods/events` 不存在或为空时，`DR-1-01` 直接判 `blocked`。当前 Gate 没有等待或重试逻辑。
 
 ### 8.5 V-02 非零如何理解
 
@@ -754,7 +872,7 @@ V-02 比较“当时流快照”和“后来基于完整 ODS 的同锚点重算�
 | Kafka offset 增长但 ODS 不增长 | stream 未运行或 checkpoint 已消费 | `docker compose logs stream` |
 | S3 写入卡住 | SeaweedFS 不在线或 bucket 缺失 | `docker compose ps`，再跑 bootstrap |
 | Batch 找不到 ODS | 流没有落湖 | 先解决 stream，再重跑 Batch |
-| Gate QL 类型异常 | 旧 jar | 重新 Maven 构建，确认使用最新 jar |
+| Gate 输出旧规则 ID | 旧 jar | 重新 Maven 构建，确认 Gate v2 只输出 DR/IV/RC 的 9 条规则 |
 | Redis 热榜为空 | 停止流超过 15 分钟后 TTL 到期 | 正常；Delta 真值仍在 |
 | `partition_status` 大多 false | 上游 limitation 被传播 | 查 `limitations`，不是简单理解为“全坏” |
 
@@ -762,24 +880,109 @@ V-02 比较“当时流快照”和“后来基于完整 ODS 的同锚点重算�
 
 ## 10. 干净基线流程
 
-这是一项破坏性操作，只在明确需要时执行。
+这是一项**不可恢复的破坏性操作**。执行后，Kafka topic、Delta 表、流 checkpoint、
+Redis、Spark 事件日志、Airflow 历史、Trino/HMS 元数据、生成器种子和运行清单都会消失。
+只有需要“恢复到从未跑过数仓”的状态时才执行。
 
-### 10.1 备份生成器状态
+不会删除的内容：
+
+- 源码、配置、文档和 `.git`；
+- `infra/seaweedfs/s3.json`；
+- Maven/Python 环境和 `target/` 构建产物；
+- Docker 镜像。
+
+### 10.1 先停服务并删除运行卷
+
+先停 Trino，再停 Airflow，最后停主中间件编排。顺序不要反过来，因为 Trino 使用
+`infra/docker-compose.yml` 创建的 `crt_default` 外接网络。
 
 ```bash
-backup="RealTime/data_files.backup-$(date +%Y%m%d-%H%M%S)"
-mv RealTime/data_files "$backup"
-echo "$backup"
+docker compose -f infra/trino/docker-compose.yml down -v --remove-orphans
+docker compose -f infra/airflow/docker-compose.yml down -v --remove-orphans
+docker compose -f infra/docker-compose.yml --profile "*" down -v --remove-orphans
 ```
 
-### 10.2 删除运行时数据卷
+三条命令分别删除：
+
+| 编排 | 被删除的数据 |
+|---|---|
+| Trino | Derby HMS 元数据 |
+| Airflow | Postgres 元数据库 |
+| 主 compose | Kafka、Redis、SeaweedFS/Delta/checkpoint、Spark History 事件 |
+
+如果之前用过手工 `spark-submit`，再清理可能残留的一次性容器：
 
 ```bash
-docker compose -f infra/docker-compose.yml down -v
-docker compose -f infra/airflow/docker-compose.yml down -v
+docker ps -a --filter name=crt-spark-run- --format '{{.ID}}\t{{.Names}}'
 ```
 
-### 10.3 重建并运行
+有输出时，对列出的每个容器执行：
+
+```bash
+docker rm -f <container-id>
+```
+
+### 10.2 删除宿主运行数据
+
+以下目录都可以由后续运行重新生成：
+
+```bash
+rm -rf \
+  RealTime/data_files \
+  infra/airflow/logs \
+  infra/airflow/dags/__pycache__ \
+  infra/observability/__pycache__ \
+  .airflow-home \
+  spark-warehouse
+
+mkdir -p infra/airflow/logs
+```
+
+其中：
+
+| 路径 | 内容 |
+|---|---|
+| `RealTime/data_files/` | 生成器种子、模拟时钟、用户注入状态、图和互动状态、run manifest |
+| `infra/airflow/logs/` | Docker Airflow 任务与 scheduler 日志 |
+| `.airflow-home/` | 旧宿主 Airflow SQLite、日志和 pid |
+| `spark-warehouse/` | 本地 Spark 测试落盘 |
+| `__pycache__/` | Observer/DAG Python 缓存 |
+
+如果日志由容器以 root 写入，普通用户可能收到 `Permission denied`。可只对上述目录用本地
+Postgres 镜像作为临时 root 删除工具：
+
+```bash
+docker run --rm \
+  -v "$PWD:/work" \
+  --entrypoint /bin/rm \
+  postgres:16-alpine \
+  -rf /work/RealTime/data_files /work/infra/airflow/logs
+```
+
+随后重新创建空的 Airflow 日志挂载目录：
+
+```bash
+mkdir -p infra/airflow/logs
+```
+
+### 10.3 验证已经归零
+
+容器、volume、网络和宿主运行目录都应没有输出：
+
+```bash
+docker ps -a --format '{{.Names}}' | rg '^crt[-_]' || true
+docker volume ls --format '{{.Name}}' | rg '^crt[-_]' || true
+docker network ls --format '{{.Name}}' | rg '^crt[-_]' || true
+
+test ! -e RealTime/data_files
+test ! -e .airflow-home
+test ! -e spark-warehouse
+find infra/airflow/logs -mindepth 1 -print
+```
+
+保留的 `~/.codex`、`venv/`、`.airflow-venv/`、IDE 目录和 Docker 镜像不属于本次运行数据。
+
+### 10.4 从空环境重新运行
 
 ```bash
 infra/scripts/bootstrap_runtime.sh
@@ -791,6 +994,9 @@ TARGET_DT=auto \
 STREAM_RESET=true \
 infra/scripts/run_observation.sh
 ```
+
+此时 Kafka topic、S3 bucket、生成器种子、Delta 表、Airflow Postgres 和运行报告都会重新创建。
+需要 DBeaver 查询面时继续执行 §5.14。
 
 ---
 

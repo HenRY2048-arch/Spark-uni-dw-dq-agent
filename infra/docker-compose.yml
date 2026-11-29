@@ -135,9 +135,26 @@ services:
       - ../RealTime:/opt/crt/RealTime
       - ./:/opt/crt/infra
       - ../target:/opt/crt/warehouse:ro
+      - spark-events:/opt/spark-events 
     mem_limit: 3g
+ 
+  # spark history-server
+  spark-history-server:
+    image: apache/spark:3.5.3
+    container_name: crt-history-server
+    profiles: ["tools", "stream", "history"] 
+    command: ["org.apache.spark.deploy.history.HistoryServer"]   
+    ports:
+    - "18080:18080"
+    environment:
+    - SPARK_HISTORY_OPTS=-Dspark.history.fs.logDirectory=file:///opt/spark-events
+    volumes:
+    - spark-events:/opt/spark-events
+    mem_limit: 1g                              
+
 
 volumes:
   kafka-data:
   seaweedfs-data:
   redis-data:
+  spark-events:

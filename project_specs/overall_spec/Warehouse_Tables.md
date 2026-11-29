@@ -1,8 +1,11 @@
-# 数仓表清单与字段（逐表）
+# 数仓表与字段参考
+
+> **文档类型：Reference / Schema Inventory。** 用于查表和字段，不承担教程、运行步骤或决策历史。
+> 当前实现是最终事实；Delta 实际 Schema 由代码生成，本文件是稳定的逻辑契约与阅读入口。
 
 > 地位：`Warehouse_Design.md` 的**落地细化**（表 / 列 / 粒度 / 分区 / 来源）。
 > 口径以 `Metric_Definitions.md` 为准；数据定义以 `Mock_Source_Spec.md` 为准。
-> 版本：v1.2 ｜ 2026-10-28 ｜ 状态：**P3.9 读契约字段已登记并完成端到端运行验收**
+> 版本：v1.3 ｜ 2026-11-16 ｜ 状态：**P3.9 字段已登记并完成运行验收**
 
 ## 0. 约定
 
@@ -10,6 +13,21 @@
 - **分区**：`dt`（日期 `yyyy-MM-dd`）；小时表另加 `hour`（`00`–`23`）。
 - **重写**：批作业按 `dt(+hour)` 用 Delta `replaceWhere` / `MERGE` **幂等重算**。
 - **时间语义**：`ts` 为事件时间；`dt` 由 `ts` 派生（GMT+8）。
+- **字段类型与可空性**：Delta 实际 Schema 由代码生成；本文记录稳定的逻辑字段、粒度、分区和来源，
+  不是脱离实现的手写 DDL。
+
+### 0.1 层级别不变量
+
+| 层 | 写入语义 | 查询时应记住 |
+|---|---|---|
+| ODS | Kafka 流式 append；保留原始证据 | 允许重放重复，指标口径不得直接使用 raw 行数 |
+| DIM | 小维表全量重建；`first_seen` 单调不回退 | 用户属性和关注边分离 |
+| DWD | 按 `dt` 幂等重写；先按 `event_id` 去重 | 曝光逐位置展开；消费由 enter/leave 配对 |
+| DWS | 按 `dt`/`hour` 幂等重写 | 比率均来自同层分子分母，避免跨口径混算 |
+| Tier0 | Delta append，Redis 短 TTL 缓存 | 快照取最新 `computed_at`；Redis 不是真值 |
+| verify | 按 `dt` 重算 | 证据用于 Gate，不得当业务量解释 |
+| ops manifest | append-only 审计 | 每次运行的原始 Gate 结论 |
+| ops partition_status | 同 `dt` 全量替换 | 下游读取“这一天这张表能不能用” |
 
 ## 1. DIM（维度）
 
@@ -70,7 +88,9 @@
 | `verify/attribution` | `dt,conversion_type` | `dt` | `total_cnt, joined_cnt, matched_cnt, missing_cnt, channel_match_cnt, item_match_cnt, match_rate, recall` | 数仓重建归因 vs `ods/groundtruth`（**V-01**）；`total_cnt` 来自 truth，`missing_cnt` 记录未进入 DWD 的转化 |
 | `verify/heat` | `dt,hour,item_id` | `dt,hour` | `heat_stream, heat_batch, abs_diff, rel_diff` | 流侧近似 vs 批侧真值（**V-02**）；`heat_stream` 一律来自 `tier0/heat_snapshot`，不读 Redis |
 
-### 4.1 Tier0 流侧快照（服务层，**非真值**）
+## 6. Tier0（流侧服务层，**非真值**）
+
+### 6.1 流侧快照
 
 | 表 | 粒度 | 分区 | 列 | 写入方 |
 |---|---|---|---|---|
@@ -80,7 +100,7 @@
 > 语义：这是"流侧近似值的时间快照"，写入时**不做更新**（append-only），批侧对账按 `computed_at` 取最新一条。
 > Redis 只做秒级读缓存（TTL 过期回源），**不作为对账依据**。
 
-### 4.2 Tier0 Redis 缓存
+### 6.2 Redis 缓存
 
 | Key | 类型 | 字段 | 说明 |
 |---|---|---|---|
@@ -90,14 +110,14 @@
 
 Tier0 输入**只读 `ods/events`**，不读 DWD、不直读 Kafka；三个输出分别是 F-07 热度、Q-01 作弊、U-04 在线。
 
-## 6. 语义层（托底 agent）
+## 7. 语义层（托底 agent）
 
 | 表 / 文件 | 内容 |
 |---|---|
 | `semantic/metric_dict` | `metric_id, name, definition, numerator, denominator, grain, dims, tier, source_fields, recomputable, truth_source, nature, limitations`；P3.9 新增 agent 字段 `query_table, query_mode, read_only, contract_version`（查询表与访问模式显式化） |
 | `Metric_Definitions.md` | 人类可读的指标口径（与元数据表一一对应） |
 
-## 7. Tier0 热度参数（`heat-v1`，已冻结）
+## 8. Tier0 热度参数（`heat-v1`，已冻结）
 
 公式：**热度 = `Σ w_e × count_e + 0.02 × Σ min(dwell_sec, 30)`**，
 `e ∈ {曝光, 点击, 赞, 藏, 评, 转}`；窗口 `(anchor − minutes, anchor]`。
@@ -112,7 +132,7 @@ Tier0 输入**只读 `ods/events`**，不读 DWD、不直读 Kafka；三个输�
 | **粒度** | `item`（可上卷 `author / category / channel`） | — |
 | **可配** | 窗口 / 权重 / 上限全部走配置 | 与"策略可配"原则一致 |
 
-### 7.1 编排与信任表（P3.8）
+## 9. 编排与信任表
 
 | 表 | 粒度 | 分区 | 主要列 | 说明 |
 |---|---|---|---|---|
@@ -120,11 +140,11 @@ Tier0 输入**只读 `ods/events`**，不读 DWD、不直读 Kafka；三个输�
 | `ops/partition_status` | `dt × 规范表` | `dt` | `dt, table, status(pass/pass_with_limitations/needs_confirmation/blocked), limitations, policy_version, contract_hash, input_fingerprint, run_id, publish_final, updated_at` | P3.9 起逐表输出；一次运行全量替换该 `dt`；无专用 Gate 的表继承 ODS 限制并明确标注 |
 | `ops/reports`（文件） | 一次运行 | `run_id` | `gate-report.md`（人读）、`gate-report.json`（机器读） | 两份由同一份 manifest 生成 |
 
-## 8. 待定
+## 10. 待定与边界
 
 1. 列名 / 类型仍可能微调（**已按实现回写**：ODS 三个元数据列、`consume/interaction` 的 `hour`、验证表的两个分项、字典的 `nature`；P3.8 前置修正新增 `dwd/click`、`limitations`、`cohort_type/is_mature`）；
 2. `dim/edge` 是否需要"当前态快照"表（供快速查询）—— 待性能需要时再加；
-3. ~~V-02 的流侧热度快照落哪~~ → **已定（2026-10-17）**：`tier0/heat_snapshot`（见 §4.1），append-only，
+3. ~~V-02 的流侧热度快照落哪~~ → **已定（2026-10-17）**：`tier0/heat_snapshot`（见 §6.1），append-only，
    批侧对账按 `computed_at` 取最新一条；**不读 Redis**；
 4. **P3.8 编排相关表**（`ops/run_manifest`、`ops/partition_status`）由 `GateApp` 首次运行建表，字段设计见 `Gate_Grading_Scheme.md` §6；
 5. **VACUUM** 已由 `VacuumApp` 封装（默认 168h/周维护/人工批准），尚未跑运行验收。
