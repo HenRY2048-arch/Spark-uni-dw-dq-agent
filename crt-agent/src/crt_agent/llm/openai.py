@@ -1,4 +1,4 @@
-"""OpenAI 与 OpenAI-compatible 适配器。"""
+"""调用 OpenAI 或兼容 OpenAI 接口的模型服务。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from .base import LLMAdapter
 
 
 class OpenAIAdapter(LLMAdapter):
-    """由 OpenAI SDK 提供支持的适配器。"""
+    """通过 OpenAI SDK 发送聊天请求。"""
 
     def __init__(
         self,

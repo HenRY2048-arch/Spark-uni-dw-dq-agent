@@ -7,6 +7,8 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+import crt_agent.catalog.models  # noqa: F401
+import crt_agent.persistence.agent_models  # noqa: F401
 from crt_agent.config import get_settings
 from crt_agent.persistence.database import Base
 

@@ -86,6 +86,7 @@ object VerifyApp {
     }
     // 结束分隔线。
     println("=" * 80)
+    ObservedLineageRuntime.markCompleted(spark)
     // 释放 SparkSession。
     spark.stop()
   }

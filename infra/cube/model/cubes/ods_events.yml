@@ -1,0 +1,69 @@
+cubes:
+  - name: ods_events
+    description: Deduplicated-ready raw CRT event evidence for diagnostic probes.
+    sql: |
+      SELECT
+        event_id,
+        user_id,
+        session_id,
+        event_type,
+        event_ts,
+        dt,
+        hour,
+        item_id,
+        target_user_id,
+        duration_sec,
+        channel,
+        batch_id,
+        position,
+        source_item_id,
+        source_user_id,
+        author_id,
+        category
+      FROM delta_scan('s3://crt-lake/ods/events')
+    dimensions:
+      - name: event_id
+        sql: event_id
+        type: string
+      - name: user_id
+        sql: user_id
+        type: number
+      - name: session_id
+        sql: session_id
+        type: string
+      - name: event_type
+        sql: event_type
+        type: string
+      - name: item_id
+        sql: item_id
+        type: number
+      - name: target_user_id
+        sql: target_user_id
+        type: number
+      - name: channel
+        sql: channel
+        type: string
+      - name: batch_id
+        sql: batch_id
+        type: string
+      - name: position
+        sql: position
+        type: number
+      - name: dt
+        sql: dt
+        type: string
+      - name: hour
+        sql: hour
+        type: string
+      - name: event_ts
+        sql: event_ts
+        type: time
+    measures:
+      - name: event_count
+        sql: event_id
+        type: count_distinct
+    access_policy:
+      - group: crt_agent_probe
+        member_level:
+          includes: "*"
+

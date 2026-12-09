@@ -1,4 +1,4 @@
-"""从现有湖对象存储读取原始 Gate 报告。"""
+"""从 SeaweedFS 读取 gate-report.json。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ _RUN_ID = re.compile(r"^gate-[A-Za-z0-9_-]+$")
 
 
 class GateArtifactReader:
-    """定位并解析 ``ops/reports/run_id=.../gate-report.json``。"""
+    """根据 Gate run ID 找到报告文件，并解析成 Python 对象。"""
 
     def __init__(self, object_store: ObjectStore) -> None:
         self._object_store = object_store

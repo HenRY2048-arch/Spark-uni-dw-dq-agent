@@ -1,4 +1,4 @@
-"""用于只读取证的异步有界 JSON HTTP 客户端。"""
+"""发送只读 HTTP 请求，并限制超时和响应大小。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import httpx
 
 
 class UpstreamHttpError(RuntimeError):
-    """经过脱敏处理的上游请求失败。"""
+    """上游 HTTP 请求失败；异常文本不会带认证信息。"""
 
     def __init__(
         self,
@@ -31,7 +31,7 @@ class UpstreamHttpError(RuntimeError):
 
 
 class BoundedHttpClient:
-    """限制响应大小的 HTTP 客户端，本身不执行重试。"""
+    """发送 GET、POST、DELETE 请求，并阻止过大的响应。"""
 
     def __init__(
         self,
@@ -70,8 +70,9 @@ class BoundedHttpClient:
         path: str,
         *,
         params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> Any:
-        body = await self._request("GET", path, params=params)
+        body = await self._request("GET", path, params=params, headers=headers)
         try:
             return json.loads(body)
         except json.JSONDecodeError as exc:
@@ -82,8 +83,9 @@ class BoundedHttpClient:
         path: str,
         *,
         params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> str:
-        body = await self._request("GET", path, params=params)
+        body = await self._request("GET", path, params=params, headers=headers)
         return body.decode("utf-8", errors="replace")
 
     async def post_json(
@@ -107,7 +109,7 @@ class BoundedHttpClient:
             raise UpstreamHttpError("POST", path, None, "response is not valid JSON") from exc
 
     async def delete(self, path: str) -> None:
-        """发送有界 DELETE 请求，用于取消服务端延迟执行的任务。"""
+        """发送 DELETE 请求，通常用来取消 Trino 的延迟查询。"""
         await self._request("DELETE", path, params=None)
 
     async def _request(

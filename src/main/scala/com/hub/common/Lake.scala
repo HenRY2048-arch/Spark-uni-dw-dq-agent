@@ -73,6 +73,9 @@ object Spark {
       .config("spark.sql.adaptive.enabled", "true")
       .config("spark.sql.adaptive.coalescePartitions.enabled", "true")
 
+    // 是否加载官方 OpenLineage Listener，由运行脚本和环境配置决定。
+    ObservedLineageRuntime.configure(builder, appName)
+
     // 注意前缀：Hadoop/S3A 参数必须以 `spark.hadoop.` 开头才会被 Spark 采纳；
     // 直接传 `fs.s3a.endpoint` 会被忽略 → S3A 去连真实 AWS，在无网环境里"静默挂住"（踩过）。
     Config.hadoopOptions.foreach { case (k, v) => builder.config(s"spark.hadoop.$k", v) }
@@ -84,6 +87,7 @@ object Spark {
     }
     // 日志级别可配：排查"卡在 start()"这类问题时用 `-Dspark.log.level=INFO`（Kafka 的重试都在 INFO 里）
     spark.sparkContext.setLogLevel(Config.get("spark.log.level", "WARN"))
+    ObservedLineageRuntime.attach(spark)
     spark
   }
 }

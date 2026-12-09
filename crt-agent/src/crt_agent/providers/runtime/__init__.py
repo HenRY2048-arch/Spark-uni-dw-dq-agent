@@ -1,4 +1,4 @@
-"""组件运行证据客户端。"""
+"""读取 Airflow、Spark 和生成器的运行情况。"""
 
 from .airflow import AirflowClient
 from .generator_manifest import GeneratorManifestReader

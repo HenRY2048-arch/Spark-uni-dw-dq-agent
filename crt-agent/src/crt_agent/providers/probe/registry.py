@@ -1,4 +1,4 @@
-"""预注册 Probe 的内存注册表。"""
+"""保存允许执行的 Probe。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from .models import ProbeDefinition
 
 
 class ProbeRegistry:
-    """只允许注册过的 Probe 被执行。"""
+    """按 probe_id 找到已登记的查询，未登记的不允许执行。"""
 
     def __init__(self, definitions: list[ProbeDefinition]) -> None:
         self._definitions = {item.probe_id: item for item in definitions}

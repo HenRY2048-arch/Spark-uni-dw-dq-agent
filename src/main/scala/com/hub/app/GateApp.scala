@@ -2,7 +2,7 @@
 package com.hub.app
 
 // Config 提供配置汇总；Spark 提供统一 SparkSession。
-import com.hub.common.{Config, Spark}
+import com.hub.common.{Config, ObservedLineageRuntime, Spark}
 // GateRunner 包含数仓运行正确性检查与结果汇总逻辑。
 import com.hub.verify.{GateArtifacts, GateRunner}
 
@@ -88,6 +88,7 @@ object GateApp {
     val overall = GateRunner.overall(results)
     println(s"[GateApp] runId=$runId overall=$overall")
     System.out.flush()
+    ObservedLineageRuntime.markCompleted(spark)
     // 先释放 Spark，再决定进程退出码。
     spark.stop()
 

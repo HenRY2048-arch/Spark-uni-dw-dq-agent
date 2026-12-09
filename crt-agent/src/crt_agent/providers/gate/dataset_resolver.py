@@ -1,4 +1,4 @@
-"""Gate ID 到 Dataset 引用的可替换解析器。"""
+"""根据 Gate ID 查找它对应的主表和影响表。"""
 
 from __future__ import annotations
 
@@ -10,20 +10,20 @@ from .provider_models import DatasetReference
 
 
 class GateDatasetResolver(Protocol):
-    """Gate 与 Dataset 映射接口。"""
+    """定义一个查找 Gate 对应表的接口。"""
 
     def resolve(self, gate_id: str, table_alias: str) -> DatasetReference: ...
 
 
 class EmptyGateDatasetResolver:
-    """不解析任何 Dataset 的占位实现。"""
+    """暂时不解析表名，只记录哪些名字没解析出来。"""
 
     def resolve(self, gate_id: str, table_alias: str) -> DatasetReference:
         return DatasetReference(unresolved_aliases=[table_alias])
 
 
 class PlannedGateDatasetResolver:
-    """使用 planned lineage manifest 中的 Gate 映射。"""
+    """从计划血缘文件中读取 Gate 与表的对应关系。"""
 
     def __init__(self, lineage: PlannedLineageArtifact) -> None:
         self._gate_tables = lineage.gate_tables

@@ -74,6 +74,7 @@ object VacuumApp {
         println(s"[Vacuum] $name skipped (missing)")
       }
     }
+    ObservedLineageRuntime.markCompleted(spark)
     // 释放 SparkSession。
     spark.stop()
   }

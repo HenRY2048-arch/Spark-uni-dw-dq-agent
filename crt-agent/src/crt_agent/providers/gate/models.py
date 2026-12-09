@@ -1,4 +1,4 @@
-"""GateArtifacts.scala 输出 Gate JSON 的类型化表示。"""
+"""对应 Gate 写出的 gate-report.json 的 Python 类型。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ GateStatus = Literal[
 
 
 class GateItemArtifact(BaseModel):
-    """与 GateArtifacts 输出逐字段对应的单条 Gate 记录。"""
+    """Gate JSON 中的一条规则结果。"""
 
     model_config = ConfigDict(populate_by_name=True, extra="allow")
 
@@ -32,7 +32,7 @@ class GateItemArtifact(BaseModel):
 
 
 class GateReportArtifact(BaseModel):
-    """Provider 内部使用的 gate-report.json 类型镜像。"""
+    """一整份 Gate JSON 报告。"""
 
     model_config = ConfigDict(extra="allow")
 

@@ -10,10 +10,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class AppSettings(BaseSettings):
-    """基于环境变量的服务配置。
+    """从 CRT_AGENT_* 环境变量读取服务配置。
 
-    所有变量使用 ``CRT_AGENT_`` 前缀。敏感值使用 :class:`SecretStr`，
-    且不会出现在 ``safe_summary()`` 中。
+    数据库密码和 API Key 不会在配置摘要里显示。
     """
 
     model_config = SettingsConfigDict(
@@ -49,6 +48,15 @@ class AppSettings(BaseSettings):
     trino_catalog: str = "delta_lake"
     trino_schema: str = "default"
 
+    cube_base_url: str | None = None
+    cube_api_secret: SecretStr | None = None
+    cube_probe_group: str = "crt_agent_probe"
+    cube_probe_max_rows: int = 1_000
+
+    planned_lineage_path: Path = Path("../lineage/crt_plan_lineage.json")
+    observed_lineage_dir: Path = Path("../lineage/observed")
+    gate_semantic_directory: Path | None = None
+
     llm_provider: str = "none"
     llm_model: str | None = None
     llm_base_url: str | None = None
@@ -64,7 +72,7 @@ class AppSettings(BaseSettings):
     log_level: str = "INFO"
 
     def safe_summary(self) -> dict[str, object]:
-        """返回不包含敏感值的日志安全配置摘要。"""
+        """返回可以安全写入日志的配置摘要。"""
         return {
             "environment": self.environment,
             "database": _redact_url(self.database_url.get_secret_value()),
@@ -76,6 +84,16 @@ class AppSettings(BaseSettings):
             "airflow_base_url": self.airflow_base_url,
             "spark_history_url": self.spark_history_url,
             "trino_base_url": self.trino_base_url,
+            "cube_base_url": self.cube_base_url,
+            "cube_probe_group": self.cube_probe_group,
+            "cube_probe_max_rows": self.cube_probe_max_rows,
+            "planned_lineage_path": str(self.planned_lineage_path),
+            "observed_lineage_dir": str(self.observed_lineage_dir),
+            "gate_semantic_directory": (
+                str(self.gate_semantic_directory)
+                if self.gate_semantic_directory is not None
+                else None
+            ),
             "llm_provider": self.llm_provider,
             "llm_model": self.llm_model,
             "report_output_dir": str(self.report_output_dir),
@@ -95,5 +113,5 @@ def _redact_url(url: str) -> str:
 
 @lru_cache(maxsize=1)
 def get_settings() -> AppSettings:
-    """每个进程只加载一次配置。"""
+    """读取一次配置，并在当前进程内重复使用。"""
     return AppSettings()

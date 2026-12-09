@@ -44,10 +44,34 @@ jar_list="$(printf "%s," \
   "$jars_dir/kafka-clients-3.4.1.jar" \
   "$jars_dir/commons-pool2-2.12.0.jar" \
   "$jars_dir/jedis-5.1.2.jar" \
-  "$jars_dir/json-20231013.jar" | sed 's/,$//')"
+  "$jars_dir/json-20231013.jar" \
+  "$jars_dir/openlineage-spark_2.12-1.55.0.jar" | sed 's/,$//')"
 
 # 第一个位置参数是入口类；缺失时 shell 会打印用法并退出。
 class="${1:?用法: run_warehouse.sh <main-class> [args...]}"
+
+# 一个 pipeline 内的多个 Spark 应用共享同一个 UUID。
+# Airflow 任务按 DAG run 稳定派生；手工运行则每次生成新 UUID。
+if [[ -z "${CRT_PIPELINE_RUN_ID:-}" ]]; then
+  if [[ -n "${CRT_AIRFLOW_RUN_ID:-}" ]]; then
+    CRT_PIPELINE_RUN_ID="$(
+      python3 -c 'import sys, uuid; key = sys.argv[1] + ":" + sys.argv[2]; print(uuid.uuid5(uuid.NAMESPACE_URL, "crt:" + key))' \
+        "${CRT_AIRFLOW_DAG_ID:-crt}" "${CRT_AIRFLOW_RUN_ID}"
+    )"
+  else
+    CRT_PIPELINE_RUN_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+  fi
+fi
+export CRT_PIPELINE_RUN_ID
+
+# 同一 pipeline 中，每个入口和参数组合对应一个独立组件状态文件。
+component="${class##*.}"
+if (( $# > 1 )); then
+  component="${component}-$(printf '%s-' "${@:2}" | tr -cs 'A-Za-z0-9._-' '-')"
+fi
+export CRT_LINEAGE_COMPONENT="${CRT_LINEAGE_COMPONENT:-$component}"
+export CRT_OBSERVED_LINEAGE_ENABLED="${CRT_OBSERVED_LINEAGE_ENABLED:-true}"
+echo "[ObservedLineage] pipeline_run_id=$CRT_PIPELINE_RUN_ID component=$CRT_LINEAGE_COMPONENT"
 
 # 移除第一个参数，剩下的 "$@" 原样交给入口类。
 shift

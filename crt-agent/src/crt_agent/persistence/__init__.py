@@ -1,4 +1,4 @@
-"""持久化适配器。"""
+"""保存运行状态、报告和大文件。"""
 
 from .database import Base, Database, build_database
 from .object_store import ObjectStore, build_object_store

@@ -1,4 +1,4 @@
-"""只读 Airflow REST API 客户端。"""
+"""从 Airflow REST API 读取 DAG、task 和日志。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from crt_agent.providers.http import BoundedHttpClient
 
 
 class AirflowClient:
-    """Airflow 稳定 REST API 的轻量封装。"""
+    """封装 Agent 会用到的 Airflow 只读接口。"""
 
     def __init__(
         self,

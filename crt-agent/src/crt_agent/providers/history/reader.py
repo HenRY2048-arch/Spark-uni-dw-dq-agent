@@ -1,4 +1,4 @@
-"""有界读取历史 Markdown/JSON 文档。"""
+"""读取历史文档，并限制单个文件大小。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class HistoryDocument:
-    """一份读取后的历史 Markdown/JSON 文档。"""
+    """一份历史文档的路径、修改时间和正文。"""
 
     path: Path
     suffix: str
@@ -18,7 +18,7 @@ class HistoryDocument:
 
 
 class HistoryFileReader:
-    """有大小上限的历史文档文件读取器。"""
+    """读取 Markdown/JSON 历史文件。"""
 
     def __init__(self, *, max_bytes: int = 1_000_000) -> None:
         if max_bytes <= 0:

@@ -40,7 +40,8 @@ for topic in content_events content_groundtruth; do
 done
 
 # SeaweedFS 新版基础镜像不自动创建业务桶；通过 AWS SDK 幂等创建。
-jshell --class-path "$AWS_SDK_JAR" <<'EOF'
+jshell_prefs="$(mktemp -d /tmp/crt-jshell-prefs.XXXXXX)"
+jshell -J-Djava.util.prefs.userRoot="$jshell_prefs" --class-path "$AWS_SDK_JAR" <<'EOF'
 import com.amazonaws.auth.*;
 import com.amazonaws.client.builder.AwsClientBuilder.EndpointConfiguration;
 import com.amazonaws.services.s3.*;
@@ -49,5 +50,9 @@ if (!client.doesBucketExistV2("crt-lake")) client.createBucket("crt-lake");
 System.out.println("BUCKET crt-lake ready");
 /exit
 EOF
+
+if [[ "${CRT_CUBE_ENABLED:-false}" == "true" ]]; then
+  docker compose -f "$COMPOSE" --profile cube up -d cube
+fi
 
 docker compose -f "$COMPOSE" ps

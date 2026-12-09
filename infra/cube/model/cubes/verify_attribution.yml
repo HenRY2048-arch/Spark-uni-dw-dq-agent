@@ -1,0 +1,46 @@
+cubes:
+  - name: verify_attribution
+    description: Last-touch attribution reconciliation by conversion type.
+    sql: |
+      SELECT
+        dt,
+        conversion_type,
+        total_cnt,
+        joined_cnt,
+        matched_cnt,
+        missing_cnt,
+        channel_match_cnt,
+        item_match_cnt,
+        match_rate,
+        recall
+      FROM delta_scan('s3://crt-lake/verify/attribution')
+    dimensions:
+      - name: conversion_type
+        sql: conversion_type
+        type: string
+      - name: dt
+        sql: dt
+        type: string
+    measures:
+      - name: total_count
+        sql: total_cnt
+        type: sum
+      - name: joined_count
+        sql: joined_cnt
+        type: sum
+      - name: matched_count
+        sql: matched_cnt
+        type: sum
+      - name: missing_count
+        sql: missing_cnt
+        type: sum
+      - name: min_match_rate
+        sql: match_rate
+        type: min
+      - name: min_recall
+        sql: recall
+        type: min
+    access_policy:
+      - group: crt_agent_probe
+        member_level:
+          includes: "*"

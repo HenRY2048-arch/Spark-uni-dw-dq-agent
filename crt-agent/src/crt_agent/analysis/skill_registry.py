@@ -1,30 +1,29 @@
-"""发现自包含的 CRT Agent Skill。"""
+"""扫描目录中的 SKILL.md，并读取每个 Skill 的说明。"""
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import yaml
 
-_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+from .decision import SkillMetadata
 
 
 @dataclass(frozen=True)
 class SkillInfo:
-    """一个 ``SKILL.md`` 文件解析后的元数据。"""
+    """从一个 SKILL.md 中读出的名称、描述、状态和正文。"""
 
     name: str
     description: str
     status: str
     path: Path
     body: str
+    metadata: SkillMetadata
 
 
 class SkillRegistry:
-    """指定根目录下的只读 Skill 注册表。"""
+    """保存已经发现的 Skill，并支持按名称查找。"""
 
     def __init__(self, skills: list[SkillInfo]) -> None:
         self._skills = {skill.name: skill for skill in skills}
@@ -65,24 +64,16 @@ def parse_skill(path: Path) -> SkillInfo:
 
     payload = yaml.safe_load(frontmatter)
     if not isinstance(payload, dict):
-        raise ValueError(f"Skill frontmatter must be an object: {path}")
-
-    name = _required_string(payload, "name", path)
-    if not _NAME.fullmatch(name):
-        raise ValueError(f"Invalid skill name {name!r}: {path}")
-    description = _required_string(payload, "description", path)
-    status = str(payload.get("status", "draft"))
+        raise ValueError(f"Skill frontmatter 必须是对象：{path}")
+    try:
+        metadata = SkillMetadata.model_validate(payload)
+    except ValueError as exc:
+        raise ValueError(f"Skill metadata 校验失败：{path}: {exc}") from exc
     return SkillInfo(
-        name=name,
-        description=description,
-        status=status,
+        name=metadata.name,
+        description=metadata.description,
+        status=metadata.status,
         path=path.resolve(),
         body=body.strip(),
+        metadata=metadata,
     )
-
-
-def _required_string(payload: dict[Any, Any], key: str, path: Path) -> str:
-    value = payload.get(key)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"Skill frontmatter field {key!r} must be a non-empty string: {path}")
-    return value.strip()

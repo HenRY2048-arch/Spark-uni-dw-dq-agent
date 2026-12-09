@@ -1,4 +1,4 @@
-"""类型化的 planned lineage manifest 与 observed lineage 事件。"""
+"""计划血缘文件与运行时血缘事件的 Python 类型。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict
 
 
 class DatasetDefinition(BaseModel):
-    """planned lineage 中的 Dataset 元数据。"""
+    """计划血缘中的一张表及其别名和存储位置。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -20,7 +20,7 @@ class DatasetDefinition(BaseModel):
 
 
 class GateTableMapping(BaseModel):
-    """Gate 的主表和影响表映射。"""
+    """记录一个 Gate 对应哪些主表和影响表。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -29,7 +29,7 @@ class GateTableMapping(BaseModel):
 
 
 class PlannedLineageArtifact(BaseModel):
-    """planned lineage canonical manifest。"""
+    """完整的计划血缘文件。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -41,7 +41,7 @@ class PlannedLineageArtifact(BaseModel):
 
 
 class ObservedLineageEvent(BaseModel):
-    """CRT 运行时埋点输出的 lineage 事件结构。"""
+    """CRT 程序实际读写某张表时产生的一条记录。"""
 
     model_config = ConfigDict(extra="allow")
 

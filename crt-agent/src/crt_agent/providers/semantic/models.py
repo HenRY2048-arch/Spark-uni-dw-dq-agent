@@ -1,4 +1,4 @@
-"""原始语义元数据结构。"""
+"""Gate 说明和指标定义的数据结构。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict
 
 
 class GateSemanticSpec(BaseModel):
-    """一个 Gate 版本的语义说明。"""
+    """某条 Gate 的用途、算法、限制和允许检查。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -22,7 +22,7 @@ class GateSemanticSpec(BaseModel):
 
 
 class MetricDefinitionRecord(BaseModel):
-    """`semantic/metric_dict` 的一行指标定义。"""
+    """指标字典中的一条指标说明。"""
 
     model_config = ConfigDict(extra="allow")
 

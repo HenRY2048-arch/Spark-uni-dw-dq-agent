@@ -1,20 +1,22 @@
-"""GateProvider 的请求、中间结果与最终证据类型。"""
+"""GateProvider 接收的请求、中间数据和最终结果。"""
 
 from __future__ import annotations
 
-from typing import Literal
-
 from pydantic import BaseModel, Field
+
+from crt_agent.providers.common import (
+    EvidenceIssue,
+    IntegrityAssessment,
+)
 
 from .manifest_models import GateManifestRecord, PartitionStatusRecord
 from .models import GateReportArtifact, GateStatus
 
-IssueSeverity = Literal["warning", "error"]
-IntegrityStatus = Literal["complete", "partial", "invalid", "not_found"]
+GateIntegrity = IntegrityAssessment
 
 
 class GateEvidenceRequest(BaseModel):
-    """一次 Gate 证据构建请求。"""
+    """说明这次要分析哪次 Gate 运行、哪一天的数据。"""
 
     case_id: str
     target_dt: str
@@ -23,18 +25,8 @@ class GateEvidenceRequest(BaseModel):
     include_partition_status: bool = True
 
 
-class EvidenceIssue(BaseModel):
-    """证据读取、校验或对齐过程中发现的问题。"""
-
-    code: str
-    message: str
-    severity: IssueSeverity
-    source: str
-    gate_id: str | None = None
-
-
 class GateSourceBundle(BaseModel):
-    """GateProvider 实际读取到的三类来源。"""
+    """实际读取到的 Gate 报告、运行清单和表状态。"""
 
     report: GateReportArtifact | None = None
     manifest: list[GateManifestRecord] = Field(default_factory=list)
@@ -43,7 +35,7 @@ class GateSourceBundle(BaseModel):
 
 
 class DatasetReference(BaseModel):
-    """一条 Gate Finding 对应的主表与影响表。"""
+    """把一条 Gate 结果对应到主表和受影响表。"""
 
     primary_dataset_id: str | None = None
     affected_dataset_ids: list[str] = Field(default_factory=list)
@@ -51,7 +43,7 @@ class DatasetReference(BaseModel):
 
 
 class GateFindingEvidence(BaseModel):
-    """GateProvider 输出的一条 Gate 证据。"""
+    """整理好的一条 Gate 结果，供后续证据流程使用。"""
 
     gate_id: str
     gate_class: str
@@ -66,21 +58,15 @@ class GateFindingEvidence(BaseModel):
     affected_dataset_ids: list[str] = Field(default_factory=list)
     run_id: str
     dt: str
+    policy_version: str
     contract_hash: str
     input_fingerprint: str
     raw_refs: list[str] = Field(default_factory=list)
     issues: list[EvidenceIssue] = Field(default_factory=list)
 
 
-class GateIntegrity(BaseModel):
-    """本次 Gate 证据链的完整性结论。"""
-
-    status: IntegrityStatus
-    reasons: list[str] = Field(default_factory=list)
-
-
 class GateEvidenceResult(BaseModel):
-    """GateProvider 的最终输出。"""
+    """一次 Gate 证据构建的全部结果。"""
 
     request: GateEvidenceRequest
     integrity: GateIntegrity

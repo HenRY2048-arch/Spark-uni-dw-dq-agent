@@ -1,0 +1,128 @@
+cubes:
+  - name: dwd_consume
+    description: One paired enter/leave consumption segment.
+    sql: |
+      SELECT
+        enter_event_id,
+        leave_event_id,
+        user_id,
+        session_id,
+        item_id,
+        author_id,
+        category,
+        channel,
+        batch_id,
+        position,
+        enter_ts,
+        leave_ts,
+        duration_sec,
+        dt,
+        hour
+      FROM delta_scan('s3://crt-lake/dwd/consume')
+    dimensions:
+      - name: enter_event_id
+        sql: enter_event_id
+        type: string
+      - name: leave_event_id
+        sql: leave_event_id
+        type: string
+      - name: user_id
+        sql: user_id
+        type: number
+      - name: session_id
+        sql: session_id
+        type: string
+      - name: item_id
+        sql: item_id
+        type: number
+      - name: author_id
+        sql: author_id
+        type: number
+      - name: category
+        sql: category
+        type: string
+      - name: channel
+        sql: channel
+        type: string
+      - name: batch_id
+        sql: batch_id
+        type: string
+      - name: dt
+        sql: dt
+        type: string
+      - name: hour
+        sql: hour
+        type: string
+      - name: enter_ts
+        sql: enter_ts
+        type: time
+      - name: leave_ts
+        sql: leave_ts
+        type: time
+    measures:
+      - name: consume_count
+        sql: leave_event_id
+        type: count_distinct
+      - name: avg_dwell_seconds
+        sql: duration_sec
+        type: avg
+    access_policy:
+      - group: crt_agent_probe
+        member_level:
+          includes: "*"
+
+  - name: consume_pairing_orphans
+    description: Leave items without a preceding matching enter item.
+    sql: |
+      WITH events AS (
+        SELECT * FROM delta_scan('s3://crt-lake/ods/events')
+      ),
+      enters AS (
+        SELECT user_id, session_id, item_id, event_id AS enter_event_id,
+               event_ts AS enter_ts
+        FROM events
+        WHERE event_type = 'enter_item'
+      ),
+      leaves AS (
+        SELECT event_id AS leave_event_id, user_id, session_id, item_id,
+               event_ts AS leave_ts, dt
+        FROM events
+        WHERE event_type = 'leave_item'
+      )
+      SELECT l.leave_event_id, l.user_id, l.session_id, l.item_id,
+             l.leave_ts, l.dt
+      FROM leaves l
+      LEFT JOIN enters e
+        ON l.user_id = e.user_id
+       AND l.session_id = e.session_id
+       AND l.item_id = e.item_id
+       AND e.enter_ts < l.leave_ts
+      WHERE e.enter_event_id IS NULL
+    dimensions:
+      - name: leave_event_id
+        sql: leave_event_id
+        type: string
+      - name: user_id
+        sql: user_id
+        type: number
+      - name: session_id
+        sql: session_id
+        type: string
+      - name: item_id
+        sql: item_id
+        type: number
+      - name: dt
+        sql: dt
+        type: string
+      - name: leave_ts
+        sql: leave_ts
+        type: time
+    measures:
+      - name: orphan_leave_count
+        sql: leave_event_id
+        type: count_distinct
+    access_policy:
+      - group: crt_agent_probe
+        member_level:
+          includes: "*"
+

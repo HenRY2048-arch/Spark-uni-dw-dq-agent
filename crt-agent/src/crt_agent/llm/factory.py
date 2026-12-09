@@ -1,4 +1,4 @@
-"""根据 provider-neutral 配置创建 LLM 适配器。"""
+"""根据配置选择 OpenAI、DeepSeek、Ollama 等模型提供方。"""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def build_llm_adapter(
     ollama_base_url: str = "http://localhost:11434",
     max_attempts: int = 3,
 ) -> LLMAdapter | None:
-    """创建指定 provider，并添加有界重试。"""
+    """创建指定模型客户端，并加上重试。"""
     name = provider.lower().strip()
     if name == "none":
         return None
@@ -74,7 +74,7 @@ def build_llm_adapter(
 
 
 def build_llm_from_settings(settings: AppSettings) -> LLMAdapter | None:
-    """根据应用配置创建适配器，同时不暴露敏感值。"""
+    """从应用配置创建模型客户端。"""
     provider = settings.llm_provider.lower().strip()
     if provider == "openai":
         api_key = (

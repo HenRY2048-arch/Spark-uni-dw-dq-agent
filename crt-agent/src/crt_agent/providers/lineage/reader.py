@@ -1,4 +1,4 @@
-"""planned manifest 与 observed lineage JSONL 文件读取器。"""
+"""读取计划血缘 JSON 和运行时血缘 JSONL。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from .models import ObservedLineageEvent, PlannedLineageArtifact
 
 
 class PlannedLineageReader:
-    """读取并做结构校验的 planned lineage manifest。"""
+    """读取计划血缘文件，并检查表引用是否存在。"""
 
     async def read(self, path: str | Path) -> PlannedLineageArtifact:
         return await asyncio.to_thread(self._read_sync, Path(path))
@@ -34,7 +34,7 @@ class PlannedLineageReader:
 
 
 class ObservedLineageReader:
-    """有界读取 observed lineage JSONL。"""
+    """逐行读取运行时血缘，并限制最大行数。"""
 
     async def read(
         self, path: str | Path, *, max_events: int = 100_000

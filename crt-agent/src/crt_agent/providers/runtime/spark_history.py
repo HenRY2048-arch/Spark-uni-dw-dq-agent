@@ -1,4 +1,4 @@
-"""有界 Spark History Server 证据采集。"""
+"""从 Spark History Server 读取作业运行情况。"""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ _SENSITIVE = re.compile(
 
 
 class SparkHistoryClient:
-    """读取有界的 application、stage、SQL 和 environment 快照。"""
+    """读取应用、stage、task、SQL 和环境配置摘要。"""
 
     def __init__(
         self,
@@ -259,7 +259,7 @@ def _as_dict_list(value: Any, label: str) -> list[dict[str, Any]]:
 
 
 def sanitize_environment(payload: dict[str, Any]) -> dict[str, Any]:
-    """保留有用的运行属性，同时脱敏敏感值。"""
+    """保留运行配置，但把密码、token 等值隐藏掉。"""
     result: dict[str, Any] = {}
     runtime = payload.get("runtime")
     if isinstance(runtime, dict):

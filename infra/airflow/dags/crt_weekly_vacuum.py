@@ -40,6 +40,8 @@ with DAG(
         task_id="vacuum",
         # --hours 168 表示保留最近 7 天；小于 7 天必须人工确认。
         bash_command=(
+            "export CRT_AIRFLOW_DAG_ID=crt_weekly_vacuum "
+            "CRT_AIRFLOW_RUN_ID='{{ run_id }}'; "
             f"cd {ROOT} && infra/scripts/run_warehouse.sh "
             "com.hub.app.VacuumApp --hours {{ params.hours }}"
         ),

@@ -16,7 +16,8 @@ jar_list="/opt/crt/warehouse/crt-warehouse-0.1.0.jar,$(printf "%s," \
   "$jars_dir/kafka-clients-3.4.1.jar" \
   "$jars_dir/commons-pool2-2.12.0.jar" \
   "$jars_dir/jedis-5.1.2.jar" \
-  "$jars_dir/json-20231013.jar" | sed 's/,$//')"
+  "$jars_dir/json-20231013.jar" \
+  "$jars_dir/openlineage-spark_2.12-1.55.0.jar" | sed 's/,$//')"
 
 script="${1:?用法: run_shell.sh <容器内脚本路径>}"
 

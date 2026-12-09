@@ -1,1 +1,1 @@
-"""只读证据 Provider 工具。"""
+"""读取 Airflow、Spark、Gate 等外部系统中的证据。"""

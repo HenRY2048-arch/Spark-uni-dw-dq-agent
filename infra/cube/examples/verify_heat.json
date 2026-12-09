@@ -1,0 +1,15 @@
+{
+  "dimensions": [
+    "verify_heat.dt"
+  ],
+  "measures": [
+    "verify_heat.row_count"
+  ],
+  "order": [
+    [
+      "verify_heat.dt",
+      "desc"
+    ]
+  ],
+  "limit": 5
+}

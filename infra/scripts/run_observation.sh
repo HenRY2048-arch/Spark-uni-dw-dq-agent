@@ -22,6 +22,13 @@ SKIP_BUILD="${SKIP_BUILD:-false}"
 STREAM_RESET="${STREAM_RESET:-false}"
 START_AIRFLOW="${START_AIRFLOW:-true}"
 
+if [[ -z "${CRT_PIPELINE_RUN_ID:-}" ]]; then
+  CRT_PIPELINE_RUN_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+fi
+export CRT_PIPELINE_RUN_ID
+
+echo "[observation] pipeline_run_id=$CRT_PIPELINE_RUN_ID"
+
 [[ -n "${DURATION_SECONDS:-}" ]] && export CRT_RUN_DURATION_SECONDS="$DURATION_SECONDS"
 [[ -n "${TARGET_EVENT_DAYS:-}" ]] && export CRT_TARGET_EVENT_DAYS="$TARGET_EVENT_DAYS"
 [[ -n "${MAX_EVENTS:-}" ]] && export CRT_MAX_EVENTS="$MAX_EVENTS"

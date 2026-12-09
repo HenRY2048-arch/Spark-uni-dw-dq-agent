@@ -1,4 +1,4 @@
-"""用于无参数只读 Probe 的有界 Trino 客户端。"""
+"""执行只读 SQL，并限制返回行数和响应大小。"""
 
 from __future__ import annotations
 
@@ -16,12 +16,12 @@ _FORBIDDEN = re.compile(
 
 
 class TrinoQueryError(RuntimeError):
-    """Trino 查询返回错误，或超过客户端限制。"""
+    """SQL 执行失败，或结果超过限制。"""
 
 
 @dataclass(frozen=True)
 class TrinoColumn:
-    """Trino 查询结果的列名和类型。"""
+    """结果表中的一列。"""
 
     name: str
     type: str
@@ -29,7 +29,7 @@ class TrinoColumn:
 
 @dataclass(frozen=True)
 class TrinoQueryResult:
-    """一次有界 Trino 查询的列、数据行和统计信息。"""
+    """一次 SQL 查询返回的列、数据和统计信息。"""
 
     columns: tuple[TrinoColumn, ...]
     rows: tuple[tuple[Any, ...], ...]
@@ -41,7 +41,7 @@ class TrinoQueryResult:
 
 
 class TrinoClient:
-    """通过 Trino REST API 执行有界只读语句。"""
+    """向 Trino 提交只读 SQL，并分页取回结果。"""
 
     def __init__(
         self,
@@ -98,8 +98,11 @@ class TrinoClient:
         for _ in range(self._max_pages):
             page = _response_object(response)
             _raise_for_trino_error(page)
-            if columns is None:
-                columns = _columns(page.get("columns"))
+            page_columns = _columns(page.get("columns"))
+            if page_columns:
+                columns = page_columns
+            elif columns is None:
+                columns = ()
             rows.extend(_rows(page.get("data")))
             stats = page.get("stats")
             if isinstance(stats, dict):

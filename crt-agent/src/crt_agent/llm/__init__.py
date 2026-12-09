@@ -1,4 +1,4 @@
-"""LLM provider 适配器与工厂。"""
+"""统一创建和调用不同模型服务。"""
 
 from .base import LLMAdapter
 from .factory import build_llm_adapter, build_llm_from_settings

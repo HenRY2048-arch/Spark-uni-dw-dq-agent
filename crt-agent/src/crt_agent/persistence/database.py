@@ -13,14 +13,14 @@ from crt_agent.config import AppSettings
 
 
 class Base(DeclarativeBase):
-    """CRT Agent 表的 SQLAlchemy 声明式基类。"""
+    """所有 CRT Agent 数据库表的基类。"""
 
 
 class Database:
-    """同步 SQLAlchemy engine 和 session 工厂。
+    """管理数据库连接和读写会话。
 
-    如果 pipeline 节点需要在不阻塞事件循环的情况下保存状态，可以通过
-    ``asyncio.to_thread`` 调用这些方法。
+    这是同步 SQLAlchemy；异步 pipeline 需要调用时，可以放到
+    ``asyncio.to_thread`` 中执行。
     """
 
     def __init__(self, url: str, *, echo: bool = False) -> None:

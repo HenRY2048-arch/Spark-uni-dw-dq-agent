@@ -1,4 +1,4 @@
-"""ops/run_manifest 与 ops/partition_status 的类型化数据行。"""
+"""ops/run_manifest 和 ops/partition_status 中一行数据的 Python 类型。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from .models import GateStatus
 
 
 class GateManifestRecord(BaseModel):
-    """一条 `ops/run_manifest` Gate 规则事实。"""
+    """一条 Gate 运行清单记录。"""
 
     model_config = ConfigDict(populate_by_name=True, extra="allow")
 
@@ -33,7 +33,7 @@ class GateManifestRecord(BaseModel):
 
 
 class PartitionStatusRecord(BaseModel):
-    """一条 `ops/partition_status` 逐表信任记录。"""
+    """一张表在某一天的可信状态。"""
 
     model_config = ConfigDict(extra="allow")
 

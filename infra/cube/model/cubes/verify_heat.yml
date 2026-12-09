@@ -1,0 +1,45 @@
+cubes:
+  - name: verify_heat
+    description: Stream-versus-batch heat reconciliation rows.
+    sql: |
+      SELECT
+        dt,
+        hour,
+        item_id,
+        window_minutes,
+        heat_stream,
+        heat_batch,
+        abs_diff,
+        rel_diff,
+        computed_at
+      FROM delta_scan('s3://crt-lake/verify/heat')
+    dimensions:
+      - name: item_id
+        sql: item_id
+        type: number
+      - name: window_minutes
+        sql: window_minutes
+        type: number
+      - name: dt
+        sql: dt
+        type: string
+      - name: hour
+        sql: hour
+        type: string
+      - name: computed_at
+        sql: computed_at
+        type: time
+    measures:
+      - name: max_rel_diff
+        sql: rel_diff
+        type: max
+      - name: max_abs_diff
+        sql: abs_diff
+        type: max
+      - name: row_count
+        type: count
+    access_policy:
+      - group: crt_agent_probe
+        member_level:
+          includes: "*"
+

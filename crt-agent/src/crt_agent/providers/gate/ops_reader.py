@@ -1,4 +1,4 @@
-"""通过 Trino 只读查询客户端读取 Gate ops 数据行。"""
+"""通过 Trino 读取 Gate 的运行清单和分区状态。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ _DT = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class GateOpsReader:
-    """有类型地读取 delta_lake.ops.run_manifest 和 partition_status。"""
+    """读取 run_manifest 和 partition_status，并转成 Python 类型。"""
 
     def __init__(self, trino: TrinoClient, *, catalog: str = "delta_lake") -> None:
         self._trino = trino

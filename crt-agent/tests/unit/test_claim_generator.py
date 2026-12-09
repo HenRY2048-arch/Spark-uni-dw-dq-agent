@@ -1,0 +1,155 @@
+from __future__ import annotations
+
+import json
+from datetime import date
+from typing import Any
+
+import pytest
+
+from crt_agent.analysis import ClaimGenerationError, ClaimGenerator
+from crt_agent.contracts.models import AgentCase, Fact, FactSheet, SemanticContext, SkillSelection
+from crt_agent.evidence.models import (
+    EvidenceAuthority,
+    EvidenceBundle,
+    EvidenceItem,
+    EvidenceScope,
+    EvidenceType,
+)
+from crt_agent.facts.semantic import SemanticContextBuildResult
+
+
+class FakeLLM:
+    def __init__(self, responses: list[str]) -> None:
+        self.responses = responses
+        self.calls = 0
+
+    @property
+    def model(self) -> str:
+        return "fake"
+
+    async def complete(
+        self,
+        system: str,
+        user: str,
+        max_tokens: int = 1024,
+    ) -> tuple[str, int, int]:
+        response = self.responses[self.calls]
+        self.calls += 1
+        return response, len(system) + len(user), len(response)
+
+
+async def test_claim_generator_returns_structured_claims() -> None:
+    llm = FakeLLM(
+        [
+            json.dumps(
+                {
+                    "claims": [
+                        {
+                            "kind": "hypothesis",
+                            "statement": "可能是输入缺失",
+                            "evidence_refs": ["ev-gate"],
+                            "fact_ids": ["fact-1"],
+                            "limitations": ["尚未检查样本"],
+                            "confidence": 0.6,
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            )
+        ]
+    )
+
+    result = await _generate(llm)
+
+    assert len(result.claims) == 1
+    assert result.claims[0].kind == "hypothesis"
+    assert result.claims[0].evidence_refs == ("ev-gate",)
+    assert result.recommendations == ()
+
+
+async def test_claim_generator_retries_invalid_json_once() -> None:
+    valid = json.dumps(
+        {"claims": [{"kind": "assessment", "statement": "证据不足", "evidence_refs": ["ev-gate"]}]},
+        ensure_ascii=False,
+    )
+    llm = FakeLLM(["not json", valid])
+
+    result = await _generate(llm)
+
+    assert llm.calls == 2
+    assert result.claims[0].kind == "assessment"
+
+
+async def test_claim_generator_parses_read_only_recommendations() -> None:
+    response = json.dumps(
+        {
+            "claims": [
+                {
+                    "kind": "hypothesis",
+                    "statement": "可能是输入缺失",
+                    "evidence_refs": ["ev-gate"],
+                }
+            ],
+            "recommendations": [
+                {
+                    "statement": "检查 orphan leave 的会话键分布",
+                    "evidence_refs": ["ev-gate"],
+                    "fact_ids": ["fact-1"],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+    result = await _generate(FakeLLM([response]))
+
+    assert len(result.recommendations) == 1
+    assert result.recommendations[0].evidence_refs == ("ev-gate",)
+
+
+async def test_claim_generator_raises_after_invalid_attempts() -> None:
+    llm = FakeLLM(["not json", "still not json"])
+
+    with pytest.raises(ClaimGenerationError):
+        await _generate(llm)
+
+
+async def _generate(llm: FakeLLM) -> Any:
+    item = EvidenceItem.build(
+        evidence_type=EvidenceType.GATE,
+        subtype="finding",
+        authority=EvidenceAuthority.GATE_AUTHORITATIVE,
+        source_system="crt-gate",
+        source_key="gate-1:IV-1-03",
+        summary="IV-1-03 blocked",
+        payload={},
+        scope=EvidenceScope(case_id="case-1", dt="2026-11-20"),
+    )
+    fact = Fact(
+        fact_id="fact-1",
+        fact_type="gate_status",
+        statement="IV-1-03 blocked",
+        evidence_refs=(item.evidence_id,),
+        gate_ids=("IV-1-03",),
+    )
+    generator = ClaimGenerator(llm)  # type: ignore[arg-type]
+    return await generator.generate(
+        case=AgentCase(
+            case_id="case-1",
+            trigger_type="gate_run",
+            target_dt=date(2026, 11, 20),
+            gate_run_id="gate-1",
+        ),
+        bundle=EvidenceBundle(
+            bundle_id="bundle-0123456789abcdef01234567",
+            case_id="case-1",
+            collection_id="collection-1",
+            status="complete",
+            items=(item,),
+            coverage=(),
+            issues=(),
+        ),
+        fact_sheet=FactSheet(confirmed_facts=(fact,), evidence_refs=(item.evidence_id,)),
+        semantic=SemanticContextBuildResult(context=SemanticContext()),
+        skill_selection=SkillSelection(selected_skill_ids=("skill-1",)),
+    )

@@ -1,0 +1,4 @@
+[langmigrate]
+migrations_dir = "workflow_state_migrations"
+backend = "postgres"
+url = "postgresql://crt_agent:crt_agent@localhost:5432/crt_agent"

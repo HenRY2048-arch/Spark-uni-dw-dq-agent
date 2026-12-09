@@ -1,4 +1,4 @@
-"""使用有界指数退避重试临时性 LLM 故障。"""
+"""遇到临时性模型错误时，等待一段时间再重试。"""
 
 from __future__ import annotations
 
@@ -31,13 +31,13 @@ _RETRIABLE_PATTERNS = (
 
 
 def is_retriable(exc: BaseException) -> bool:
-    """判断异常是否看起来属于临时故障。"""
+    """根据错误文本判断是否值得重试。"""
     text = f"{type(exc).__name__} {exc}".lower()
     return any(pattern in text for pattern in _RETRIABLE_PATTERNS)
 
 
 class RetryingLLMAdapter(LLMAdapter):
-    """为适配器增加固定最大尝试次数。"""
+    """给模型调用增加最大尝试次数和退避等待。"""
 
     def __init__(
         self,

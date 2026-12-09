@@ -14,7 +14,14 @@ jar_list="$(printf "%s," \
   "$jars_dir/kafka-clients-3.4.1.jar" \
   "$jars_dir/commons-pool2-2.12.0.jar" \
   "$jars_dir/jedis-5.1.2.jar" \
-  "$jars_dir/json-20231013.jar" | sed 's/,$//')"
+  "$jars_dir/json-20231013.jar" \
+  "$jars_dir/openlineage-spark_2.12-1.55.0.jar" | sed 's/,$//')"
+
+export CRT_PIPELINE_RUN_ID="${CRT_PIPELINE_RUN_ID:-$(python3 -c 'import uuid; print(uuid.uuid4())')}"
+export CRT_LINEAGE_COMPONENT="${CRT_LINEAGE_COMPONENT:-StreamApp}"
+export CRT_OBSERVED_LINEAGE_ENABLED="${CRT_OBSERVED_LINEAGE_ENABLED:-true}"
+export CRT_OBSERVED_LINEAGE_LONG_RUNNING=true
+echo "[ObservedLineage] pipeline_run_id=$CRT_PIPELINE_RUN_ID component=$CRT_LINEAGE_COMPONENT"
 
 app_args=()
 if [[ "${CRT_STREAM_RESET:-false}" == "true" ]]; then

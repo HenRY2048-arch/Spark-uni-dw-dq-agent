@@ -1,4 +1,4 @@
-"""仅用于报告展示的保守模型价格估算。"""
+"""估算模型调用费用，只用于报告展示。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class ModelPrice:
-    """每百万 token 的美元价格。"""
+    """输入和输出各一百万 token 的美元价格。"""
 
     input_per_million: float
     output_per_million: float
@@ -46,7 +46,7 @@ _PRICING: dict[str, ModelPrice] = {
 
 
 def price_for(model: str | None) -> ModelPrice | None:
-    """按最长模型前缀匹配价格。"""
+    """按模型名的前缀查找价格。"""
     if not model:
         return None
     key = model.lower()
@@ -61,7 +61,7 @@ def estimate_cost_usd(
     input_tokens: int,
     output_tokens: int,
 ) -> float | None:
-    """估算成本；未知模型返回 ``None``。"""
+    """计算估算成本；不认识的模型返回 ``None``。"""
     price = price_for(model)
     if price is None:
         return None

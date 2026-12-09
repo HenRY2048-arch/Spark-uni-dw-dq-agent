@@ -1,4 +1,4 @@
-"""本地 Ollama 适配器。"""
+"""调用本机 Ollama。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from .base import LLMAdapter
 
 
 class OllamaAdapter(LLMAdapter):
-    """由本地 Ollama chat endpoint 提供支持的适配器。"""
+    """向本地 Ollama 的 chat 接口发送请求。"""
 
     def __init__(
         self,

@@ -11,7 +11,11 @@ from crt_agent.config import AppSettings
 
 
 class ObjectStore:
-    """path-style S3 客户端的轻量异步封装。"""
+    """用异步方法读写 SeaweedFS/S3 文件。
+
+    这里的 S3 使用 path-style，请求地址形如
+    ``http://host/bucket/key``。
+    """
 
     def __init__(
         self,

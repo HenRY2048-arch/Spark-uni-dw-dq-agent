@@ -1,0 +1,19 @@
+{
+  "dimensions": [
+    "consume_pairing_orphans.leave_event_id",
+    "consume_pairing_orphans.user_id",
+    "consume_pairing_orphans.session_id",
+    "consume_pairing_orphans.item_id",
+    "consume_pairing_orphans.leave_ts"
+  ],
+  "filters": [
+    {
+      "member": "consume_pairing_orphans.dt",
+      "operator": "equals",
+      "values": [
+        "2026-11-20"
+      ]
+    }
+  ],
+  "limit": 5
+}

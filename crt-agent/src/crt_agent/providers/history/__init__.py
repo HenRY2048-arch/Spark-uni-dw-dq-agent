@@ -1,4 +1,4 @@
-"""历史报告文件读取器。"""
+"""读取历史 Markdown/JSON 文件。"""
 
 from .reader import HistoryDocument, HistoryFileReader
 

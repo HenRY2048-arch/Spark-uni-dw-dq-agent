@@ -47,6 +47,7 @@ object BatchApp {
     if (step == "all" || step == "semantic") SemanticDict.build(spark)
 
     println("[BatchApp] done")
+    ObservedLineageRuntime.markCompleted(spark)
     spark.stop()
   }
 }

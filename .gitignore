@@ -1,9 +1,14 @@
 # ---- OS / editor ----
 .DS_Store
+._*
 Thumbs.db
+ehthumbs.db
 desktop.ini
 .idea/
 .vscode/
+.fleet/
+.zed/
+.history/
 .metals/
 .bloop/
 .bsp/
@@ -30,8 +35,16 @@ build/
 dist/
 *.class
 *.jar
+*.war
+*.ear
+*.nar
 hs_err_pid*
+replay_pid*
+java_pid*
 *.hprof
+.flattened-pom.xml
+.mvn/timing.properties
+*.versionsBackup
 
 # ---- Runtime data / lake artifacts ----
 data/
@@ -47,6 +60,13 @@ _delta_log/
 _checkpoint/
 checkpoint/
 checkpoints/
+pgdata/
+postgres-data/
+metastore_db/
+derby.log
+*.lck
+*.mv.db
+*.trace.db
 
 # ---- Python / notebooks ----
 venv/
@@ -57,12 +77,25 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.pyre/
+.pyright/
+.pytype/
+.hypothesis/
+.tox/
+.nox/
 .coverage
+.coverage.*
+coverage.xml
 htmlcov/
+junit*.xml
+test-results/
+.pdm-build/
+.streamlit/
 .ipynb_checkpoints/
 .virtual_documents/
 Untitled.ipynb
 node_modules/
+.direnv/
 .sbt/
 .ivy2/
 .gradle/
@@ -72,11 +105,16 @@ node_modules/
 
 # ---- Logs / local Airflow state ----
 *.log
+*.out
+nohup.out
+*.pid
 logs/
 airflow-logs/
 infra/airflow/logs/
 .airflow/
 airflow.cfg
+webserver_config.py
+.run/
 *.tmp
 *.swp
 *.swo
@@ -97,11 +135,53 @@ infra/seaweedfs/s3.json
 .agents/
 .cache/
 
-# ---- Local documentation ----
-# 文档默认只保留在本地；已被 Git 跟踪的文件不会因规则自动移出索引。
+# ---- Documentation ----
+# 仓库只保留根目录 README；其余文档、规约、笔记、报告和知识库均只留本地。
 *.md
+!/README.md
 *.markdown
+*.rst
+*.adoc
+*.asciidoc
+*.org
+*.textile
+*.wiki
+*.tex
 *.txt
+!requirements.txt
+!**/requirements.txt
+!constraints.txt
+!**/constraints.txt
+docs/
+project_specs/
+*.ipynb
+
+# ---- Generated reports and local exports ----
+crt-agent/SEMANTIC_CATALOG.md
+crt-agent/GateReportSample.json
+crt-agent/**/local/
+/local/
+**/.reports/
+ops/reports/
+**/gate-report.json
+**/gate-report.md
+**/agent-report.json
+**/agent-report.md
+*.odt
+*.pages
+*.epub
+
+# ---- Runtime lineage / local observation artifacts ----
+lineage/observed/pipeline_run_id=*/
+lineage/observed/**/openlineage.ndjson
+lineage/observed/**/status.json
+
+# ---- Local attachment samples ----
+*.doc
+*.xls
+*.xlsx
+*.ppt
+*.pptx
 *.pdf
 *.docx
 *.rtf
@@ -113,20 +193,17 @@ infra/seaweedfs/s3.json
 *.duckdb
 *.wal
 *.shm
+*.db-journal
+*.sqlite-journal
 *.dump
 *.bak
 *.old
 *.orig
-**/gate-report.json
-**/gate-report.md
 **/aegis-crt-*.json
-crt-agent/GateReportSample.json
-crt-agent/local/
 
 # ---- Unrelated reference and local notes ----
 skills_sample/
 reference/
-project_specs/users_question/
 .claude/
 .continue/
 .cursor/

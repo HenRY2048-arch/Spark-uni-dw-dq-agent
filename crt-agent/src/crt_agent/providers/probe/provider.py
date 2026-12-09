@@ -1,6 +1,8 @@
-"""执行预注册只读 Probe 的唯一入口。"""
+"""检查权限并执行已登记的 Probe。"""
 
 from __future__ import annotations
+
+from datetime import UTC, datetime
 
 from crt_agent.persistence.object_store import ObjectStore
 
@@ -10,7 +12,7 @@ from .trino import TrinoClient
 
 
 class ProbeProvider:
-    """受控 Probe 执行 Provider。"""
+    """外部通过 execute() 执行只读 Probe。"""
 
     def __init__(
         self,
@@ -31,6 +33,7 @@ class ProbeProvider:
             definition.max_rows,
             request.max_rows or definition.max_rows,
         )
+        started_at = datetime.now(UTC)
         query = await self._trino.execute(definition.sql, max_rows=max_rows)
         result = ProbeResult(
             case_id=request.case_id,
@@ -39,9 +42,11 @@ class ProbeProvider:
             columns=[column.name for column in query.columns],
             rows=query.as_dicts(),
             stats=query.stats,
+            started_at=started_at,
+            completed_at=datetime.now(UTC),
         )
         if self._object_store is not None:
-            key = f"runs/{request.case_id}/probes/{request.probe_id}.json"
+            key = f"runs/{request.case_id}/probes/{request.probe_id}/{result.execution_id}.json"
             await self._object_store.put_json(key, result.model_dump(mode="json"))
             result.raw_ref = key
         return result

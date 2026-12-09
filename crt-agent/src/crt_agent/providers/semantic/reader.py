@@ -1,22 +1,24 @@
-"""从静态文件或 semantic/metric_dict 读取语义元数据。"""
+"""从 YAML/JSON 文件或指标字典读取业务说明。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import yaml
 from pydantic import ValidationError
 
+from crt_agent.catalog.semantic_repository import ResolvedGateSemantic, SemanticRepository
+from crt_agent.persistence.database import Database
 from crt_agent.providers.probe import TrinoClient
 
 from .models import GateSemanticSpec, MetricDefinitionRecord
 
 
 class StaticGateSemanticReader:
-    """用于版本化 Gate YAML/JSON 文件的开发期适配器。"""
+    """从 Gate 的 YAML/JSON 说明文件读取内容。"""
 
     async def read(self, path: str | Path) -> GateSemanticSpec:
         return await asyncio.to_thread(self._read_sync, Path(path))
@@ -57,8 +59,28 @@ class StaticGateSemanticReader:
         return specs
 
 
+class GateSemanticCatalogReader(Protocol):
+    """Read active Gate semantics assembled from the versioned database."""
+
+    async def read_all(self) -> list[ResolvedGateSemantic]: ...
+
+
+class DatabaseGateSemanticReader:
+    """Read current active Gate semantics from PostgreSQL."""
+
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    async def read_all(self) -> list[ResolvedGateSemantic]:
+        return await asyncio.to_thread(self._read_sync)
+
+    def _read_sync(self) -> list[ResolvedGateSemantic]:
+        with self._database.session() as session:
+            return list(SemanticRepository(session).list_active_gate_semantics())
+
+
 class MetricDictionaryReader:
-    """通过 Trino 读取 semantic/metric_dict。"""
+    """通过 Trino 读取指标字典。"""
 
     def __init__(self, trino: TrinoClient, *, catalog: str = "delta_lake") -> None:
         self._trino = trino

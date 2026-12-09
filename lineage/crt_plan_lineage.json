@@ -2,6 +2,56 @@
   "schema_version": "1.0",
   "lineage_type": "planned",
   "datasets": {
+    "kafka.content_events": {
+      "layer": "source",
+      "canonical_name": "kafka.content_events",
+      "aliases": [
+        "content_events",
+        "kafka://content_events"
+      ],
+      "lake_path": "kafka://content_events",
+      "trino_name": "kafka.content_events"
+    },
+    "kafka.content_groundtruth": {
+      "layer": "source",
+      "canonical_name": "kafka.content_groundtruth",
+      "aliases": [
+        "content_groundtruth",
+        "kafka://content_groundtruth"
+      ],
+      "lake_path": "kafka://content_groundtruth",
+      "trino_name": "kafka.content_groundtruth"
+    },
+    "seed.dim_user_profile": {
+      "layer": "source",
+      "canonical_name": "seed.dim_user_profile",
+      "aliases": [
+        "/opt/crt/RealTime/data_files/dim_user_profile.csv",
+        "file:///opt/crt/RealTime/data_files/dim_user_profile.csv"
+      ],
+      "lake_path": "file:///opt/crt/RealTime/data_files/dim_user_profile.csv",
+      "trino_name": "file.seed.dim_user_profile"
+    },
+    "seed.dim_item": {
+      "layer": "source",
+      "canonical_name": "seed.dim_item",
+      "aliases": [
+        "/opt/crt/RealTime/data_files/dim_item.csv",
+        "file:///opt/crt/RealTime/data_files/dim_item.csv"
+      ],
+      "lake_path": "file:///opt/crt/RealTime/data_files/dim_item.csv",
+      "trino_name": "file.seed.dim_item"
+    },
+    "seed.dim_follow_seed": {
+      "layer": "source",
+      "canonical_name": "seed.dim_follow_seed",
+      "aliases": [
+        "/opt/crt/RealTime/data_files/dim_follow_seed.csv",
+        "file:///opt/crt/RealTime/data_files/dim_follow_seed.csv"
+      ],
+      "lake_path": "file:///opt/crt/RealTime/data_files/dim_follow_seed.csv",
+      "trino_name": "file.seed.dim_follow_seed"
+    },
     "ods.events": {
       "layer": "ods",
       "canonical_name": "ods.events",
@@ -146,6 +196,114 @@
       "lake_path": "s3a://crt-lake/dws/author_daily",
       "trino_name": "delta_lake.dws.author_daily"
     },
+    "dws.channel_hourly": {
+      "layer": "dws",
+      "canonical_name": "dws.channel_hourly",
+      "aliases": [
+        "dws/channel_hourly"
+      ],
+      "lake_path": "s3a://crt-lake/dws/channel_hourly",
+      "trino_name": "delta_lake.dws.channel_hourly"
+    },
+    "dws.content_daily": {
+      "layer": "dws",
+      "canonical_name": "dws.content_daily",
+      "aliases": [
+        "dws/content_daily"
+      ],
+      "lake_path": "s3a://crt-lake/dws/content_daily",
+      "trino_name": "delta_lake.dws.content_daily"
+    },
+    "dws.relation_daily": {
+      "layer": "dws",
+      "canonical_name": "dws.relation_daily",
+      "aliases": [
+        "dws/relation_daily"
+      ],
+      "lake_path": "s3a://crt-lake/dws/relation_daily",
+      "trino_name": "delta_lake.dws.relation_daily"
+    },
+    "dws.session_daily": {
+      "layer": "dws",
+      "canonical_name": "dws.session_daily",
+      "aliases": [
+        "dws/session_daily"
+      ],
+      "lake_path": "s3a://crt-lake/dws/session_daily",
+      "trino_name": "delta_lake.dws.session_daily"
+    },
+    "dws.user_daily": {
+      "layer": "dws",
+      "canonical_name": "dws.user_daily",
+      "aliases": [
+        "dws/user_daily"
+      ],
+      "lake_path": "s3a://crt-lake/dws/user_daily",
+      "trino_name": "delta_lake.dws.user_daily"
+    },
+    "dws.quality_daily": {
+      "layer": "dws",
+      "canonical_name": "dws.quality_daily",
+      "aliases": [
+        "dws/quality_daily"
+      ],
+      "lake_path": "s3a://crt-lake/dws/quality_daily",
+      "trino_name": "delta_lake.dws.quality_daily"
+    },
+    "dws.position_daily": {
+      "layer": "dws",
+      "canonical_name": "dws.position_daily",
+      "aliases": [
+        "dws/position_daily"
+      ],
+      "lake_path": "s3a://crt-lake/dws/position_daily",
+      "trino_name": "delta_lake.dws.position_daily"
+    },
+    "dws.retention_daily": {
+      "layer": "dws",
+      "canonical_name": "dws.retention_daily",
+      "aliases": [
+        "dws/retention_daily"
+      ],
+      "lake_path": "s3a://crt-lake/dws/retention_daily",
+      "trino_name": "delta_lake.dws.retention_daily"
+    },
+    "dws.cold_start_daily": {
+      "layer": "dws",
+      "canonical_name": "dws.cold_start_daily",
+      "aliases": [
+        "dws/cold_start_daily"
+      ],
+      "lake_path": "s3a://crt-lake/dws/cold_start_daily",
+      "trino_name": "delta_lake.dws.cold_start_daily"
+    },
+    "semantic.metric_dict": {
+      "layer": "semantic",
+      "canonical_name": "semantic.metric_dict",
+      "aliases": [
+        "semantic/metric_dict"
+      ],
+      "lake_path": "s3a://crt-lake/semantic/metric_dict",
+      "trino_name": "delta_lake.semantic.metric_dict"
+    },
+    "ops.run_manifest": {
+      "layer": "ops",
+      "canonical_name": "ops.run_manifest",
+      "aliases": [
+        "ops/run_manifest"
+      ],
+      "lake_path": "s3a://crt-lake/ops/run_manifest",
+      "trino_name": "delta_lake.ops.run_manifest"
+    },
+    "ops.partition_status": {
+      "layer": "ops",
+      "canonical_name": "ops.partition_status",
+      "aliases": [
+        "ops/partition_status"
+      ],
+      "lake_path": "s3a://crt-lake/ops/partition_status",
+      "trino_name": "delta_lake.ops.partition_status"
+    },
     "verify.attribution": {
       "layer": "verify",
       "canonical_name": "verify.attribution",
@@ -166,14 +324,23 @@
     }
   },
   "edges": {
+    "ods.events": [
+      "kafka.content_events"
+    ],
+    "ods.groundtruth": [
+      "kafka.content_groundtruth"
+    ],
     "dim.user": [
-      "ods.events"
+      "ods.events",
+      "seed.dim_user_profile"
     ],
     "dim.item": [
-      "ods.events"
+      "ods.events",
+      "seed.dim_item"
     ],
     "dim.edge": [
-      "ods.events"
+      "ods.events",
+      "seed.dim_follow_seed"
     ],
     "tier0.heat_snapshot": [
       "ods.events"
@@ -221,6 +388,50 @@
       "dim.item",
       "dim.edge"
     ],
+    "dws.channel_hourly": [
+      "dwd.exposure",
+      "dwd.click",
+      "dwd.relation"
+    ],
+    "dws.content_daily": [
+      "dwd.exposure",
+      "dwd.click",
+      "dwd.consume",
+      "dwd.interaction",
+      "dim.item"
+    ],
+    "dws.relation_daily": [
+      "dwd.exposure",
+      "dwd.relation"
+    ],
+    "dws.session_daily": [
+      "dwd.session"
+    ],
+    "dws.user_daily": [
+      "dim.user",
+      "dwd.session"
+    ],
+    "dws.quality_daily": [
+      "dwd.consume",
+      "dim.item"
+    ],
+    "dws.position_daily": [
+      "dwd.exposure",
+      "dwd.click"
+    ],
+    "dws.retention_daily": [
+      "dim.user",
+      "dwd.session"
+    ],
+    "dws.cold_start_daily": [
+      "dwd.publish",
+      "dwd.exposure",
+      "dwd.click",
+      "dwd.interaction"
+    ],
+    "semantic.metric_dict": [],
+    "ops.run_manifest": [],
+    "ops.partition_status": [],
     "verify.attribution": [
       "dwd.interaction",
       "dwd.relation",

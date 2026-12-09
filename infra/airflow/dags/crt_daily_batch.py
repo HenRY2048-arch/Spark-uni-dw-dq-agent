@@ -57,7 +57,11 @@ with DAG(
     # 统一拼命令：cd 到项目根目录，再调用 run_warehouse.sh。
     def cmd(entry: str, extra: str = "") -> str:
         # entry 是 main class；extra 是传给这个 class 的参数。
-        return f"cd {ROOT} && infra/scripts/run_warehouse.sh {entry} {extra}".strip()
+        return (
+            "export CRT_AIRFLOW_DAG_ID=crt_daily_batch "
+            "CRT_AIRFLOW_RUN_ID='{{ run_id }}'; "
+            f"cd {ROOT} && infra/scripts/run_warehouse.sh {entry} {extra}"
+        ).strip()
 
     # 任务 1：输入前置条件。
     gate_dr = BashOperator(

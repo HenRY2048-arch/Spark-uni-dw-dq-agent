@@ -1,4 +1,4 @@
-"""AWS Bedrock Converse API 适配器。"""
+"""调用 AWS Bedrock 模型。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from .base import LLMAdapter
 
 
 class BedrockAdapter(LLMAdapter):
-    """由 Bedrock Converse API 提供支持的适配器。"""
+    """通过 Bedrock Converse API 发送聊天请求。"""
 
     DEFAULT_MODEL = "amazon.nova-pro-v1:0"
 

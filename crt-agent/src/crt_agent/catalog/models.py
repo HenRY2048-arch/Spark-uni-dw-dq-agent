@@ -1,15 +1,26 @@
-"""Dataset、Gate、Skill 和 lineage 的 Catalog ORM 模型。"""
+"""数据库中的表、Gate、Skill 和血缘关系。"""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from crt_agent.persistence.database import Base
+
+JSONValue = JSON().with_variant(JSONB(), "postgresql")
 
 
 def _now() -> datetime:
@@ -17,7 +28,7 @@ def _now() -> datetime:
 
 
 class DatasetRecord(Base):
-    """统一 Dataset 主记录。"""
+    """一张表的基本信息。"""
 
     __tablename__ = "catalog_dataset"
 
@@ -37,7 +48,7 @@ class DatasetRecord(Base):
 
 
 class DatasetAliasRecord(Base):
-    """Dataset 的名称别名。"""
+    """一张表可以使用的其他名称。"""
 
     __tablename__ = "catalog_dataset_alias"
 
@@ -49,7 +60,7 @@ class DatasetAliasRecord(Base):
 
 
 class GateDefinitionRecord(Base):
-    """Gate 的稳定定义。"""
+    """一条 Gate 的基础信息。"""
 
     __tablename__ = "catalog_gate_definition"
 
@@ -63,7 +74,7 @@ class GateDefinitionRecord(Base):
 
 
 class GateVersionRecord(Base):
-    """Gate 的版本化语义。"""
+    """某一版 Gate 的物理身份和可执行算法引用。"""
 
     __tablename__ = "catalog_gate_version"
     __table_args__ = (UniqueConstraint("gate_id", "version", name="uq_gate_version"),)
@@ -73,26 +84,106 @@ class GateVersionRecord(Base):
         ForeignKey("catalog_gate_definition.gate_id", ondelete="CASCADE"), index=True
     )
     version: Mapped[str] = mapped_column(String(64))
-    meaning: Mapped[str] = mapped_column(Text)
     algorithm: Mapped[str] = mapped_column(Text)
-    status_semantics: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
-    known_limitations: Mapped[list[str]] = mapped_column(JSONB, default=list)
-    required_evidence: Mapped[list[str]] = mapped_column(JSONB, default=list)
-    allowed_probe_ids: Mapped[list[str]] = mapped_column(JSONB, default=list)
-    forbidden_inferences: Mapped[list[str]] = mapped_column(JSONB, default=list)
     active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
 
     definition: Mapped[GateDefinitionRecord] = relationship(back_populates="versions")
     datasets: Mapped[list[GateDatasetRecord]] = relationship(
         back_populates="gate_version", cascade="all, delete-orphan"
     )
+    semantic_instance: Mapped[GateSemanticInstanceRecord | None] = relationship(
+        back_populates="gate_version",
+        cascade="all, delete-orphan",
+        uselist=False,
+    )
     skills: Mapped[list[GateSkillRecord]] = relationship(
         back_populates="gate_version", cascade="all, delete-orphan"
     )
 
 
+class SemanticTypeRecord(Base):
+    """Gate 的解释结构类别，不绑定具体 Gate。"""
+
+    __tablename__ = "semantic_type"
+
+    semantic_type_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text)
+    current_version: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
+
+    versions: Mapped[list[SemanticTypeVersionRecord]] = relationship(
+        back_populates="semantic_type", cascade="all, delete-orphan"
+    )
+
+
+class SemanticTypeVersionRecord(Base):
+    """某一版语义类型的槽位定义和通用解释约束。"""
+
+    __tablename__ = "semantic_type_version"
+    __table_args__ = (
+        UniqueConstraint(
+            "semantic_type_id",
+            "version",
+            name="uq_semantic_type_version",
+        ),
+    )
+
+    version_id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    semantic_type_id: Mapped[str] = mapped_column(
+        ForeignKey("semantic_type.semantic_type_id", ondelete="CASCADE"),
+        index=True,
+    )
+    version: Mapped[str] = mapped_column(String(64))
+    slot_schema: Mapped[dict[str, Any]] = mapped_column(JSONValue, default=dict)
+    status_semantics: Mapped[dict[str, str]] = mapped_column(JSONValue, default=dict)
+    known_limitations: Mapped[list[str]] = mapped_column(JSONValue, default=list)
+    required_evidence: Mapped[list[str]] = mapped_column(JSONValue, default=list)
+    allowed_probe_ids: Mapped[list[str]] = mapped_column(JSONValue, default=list)
+    forbidden_inferences: Mapped[list[str]] = mapped_column(JSONValue, default=list)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    semantic_type: Mapped[SemanticTypeRecord] = relationship(back_populates="versions")
+    instances: Mapped[list[GateSemanticInstanceRecord]] = relationship(
+        back_populates="semantic_type_version"
+    )
+
+
+class GateSemanticInstanceRecord(Base):
+    """某个 Gate 版本绑定语义类型版本后的具体含义。"""
+
+    __tablename__ = "gate_semantic_instance"
+
+    instance_id: Mapped[str] = mapped_column(String(300), primary_key=True)
+    gate_version_id: Mapped[str] = mapped_column(
+        ForeignKey("catalog_gate_version.version_id", ondelete="CASCADE"),
+        unique=True,
+    )
+    semantic_type_version_id: Mapped[str] = mapped_column(
+        ForeignKey("semantic_type_version.version_id", ondelete="RESTRICT"),
+        index=True,
+    )
+    meaning: Mapped[str] = mapped_column(Text)
+    slots: Mapped[dict[str, Any]] = mapped_column(JSONValue, default=dict)
+    specific_limitations: Mapped[list[str]] = mapped_column(JSONValue, default=list)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
+
+    gate_version: Mapped[GateVersionRecord] = relationship(back_populates="semantic_instance")
+    semantic_type_version: Mapped[SemanticTypeVersionRecord] = relationship(
+        back_populates="instances"
+    )
+
+
 class GateDatasetRecord(Base):
-    """Gate 版本与 Dataset 的主表/影响表关系。"""
+    """某版 Gate 对应哪些主表和影响表。"""
 
     __tablename__ = "catalog_gate_dataset"
 
@@ -112,7 +203,7 @@ class GateDatasetRecord(Base):
 
 
 class SkillRecord(Base):
-    """Skill 的稳定定义。"""
+    """一个 Skill 的基础信息。"""
 
     __tablename__ = "catalog_skill"
 
@@ -125,7 +216,7 @@ class SkillRecord(Base):
 
 
 class SkillVersionRecord(Base):
-    """Skill 的版本化内容元数据。"""
+    """某一版 Skill 的文件路径和说明。"""
 
     __tablename__ = "catalog_skill_version"
     __table_args__ = (UniqueConstraint("skill_name", "version", name="uq_skill_version"),)
@@ -143,7 +234,7 @@ class SkillVersionRecord(Base):
 
 
 class GateSkillRecord(Base):
-    """Gate 版本与 Skill 版本的关联。"""
+    """某版 Gate 应该使用哪个 Skill。"""
 
     __tablename__ = "catalog_gate_skill"
 
@@ -161,7 +252,7 @@ class GateSkillRecord(Base):
 
 
 class LineageEdgeRecord(Base):
-    """planned 或 observed lineage 边。"""
+    """一条设计血缘或运行血缘关系。"""
 
     __tablename__ = "catalog_lineage_edge"
 

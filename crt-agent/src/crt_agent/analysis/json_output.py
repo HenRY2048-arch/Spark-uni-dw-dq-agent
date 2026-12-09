@@ -1,4 +1,4 @@
-"""从 LLM 响应中提取单个 JSON object。"""
+"""从模型回答中提取一个 JSON 对象。"""
 
 from __future__ import annotations
 

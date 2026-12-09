@@ -1,4 +1,4 @@
-"""读取 CRT Generator 运行清单。"""
+"""读取生成器每次运行留下的 JSON 清单。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any
 
 
 class GeneratorManifestReader:
-    """读取 Generator 运行清单，不解释字段业务含义。"""
+    """读取清单文件，但不判断其中的字段是否正常。"""
 
     async def read(self, path: str | Path) -> dict[str, Any]:
         return await asyncio.to_thread(self._read_sync, Path(path))

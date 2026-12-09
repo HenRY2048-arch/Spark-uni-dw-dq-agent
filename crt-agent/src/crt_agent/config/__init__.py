@@ -1,4 +1,4 @@
-"""配置读取与导出。"""
+"""读取环境变量，并提供统一配置对象。"""
 
 from .settings import AppSettings, get_settings
 

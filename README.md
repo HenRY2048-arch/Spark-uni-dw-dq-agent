@@ -1,106 +1,325 @@
-# 内容社区批流一体实时数仓
+# CRT｜Community Real Time
 
-一个个人练手项目：用模拟生成器提供**带因果链的行为流 + 归因真值**，搭一套**批为真值、流为近似**的内容社区数仓；后续 data agent 作为独立消费者接入。
+**一个面向社媒用户行为的批流一体数仓，以及建立在数据信任链上的只读诊断 Agent。**
 
-> 当前状态（2026-10-28）：**P3.9 已完成一次新的端到端运行验收**；完整事件天 10-29 的 Gate 为
-> `pass_with_limitations`，V-01 521/521/0，V-02 显示迟到数据导致的非零差异（p95 7.69%，最大 97.69%）。
-> Kafka/Redis/SeaweedFS、Spark、Mock Generator 和 Airflow 均已通过容器运行验证。
+Generator 模拟真实业务因果，Kafka 承载用户行为，Delta 提供批侧最终事实，Gate v2 判断数据能否被信任，CRT Agent 负责解释失败、整理缺证并在受控条件下补查证据。
 
-## 从这里开始
+![Java](https://img.shields.io/badge/Java-11-orange?logo=openjdk&logoColor=white)
+![Scala](https://img.shields.io/badge/Scala-2.12.18-red?logo=scala&logoColor=white)
+![Apache Spark](https://img.shields.io/badge/Apache_Spark-3.5.3-E25A1C?logo=apachespark&logoColor=white)
+![Delta Lake](https://img.shields.io/badge/Delta_Lake-3.2.1-00A8E1)
+![Apache Kafka](https://img.shields.io/badge/Apache_Kafka-4.1.0-231F20?logo=apachekafka&logoColor=white)
+![Airflow](https://img.shields.io/badge/Airflow-2.10.5-017CEE?logo=apacheairflow&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![Trino](https://img.shields.io/badge/Trino-475-DD00A1?logo=trino&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Stack-DC382D?logo=redis&logoColor=white)
+![SeaweedFS](https://img.shields.io/badge/Storage-SeaweedFS-4B8BBE)
+![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-0.6.11-1C3C3C)
+![Cube Core](https://img.shields.io/badge/Cube_Core-1.8.34-6A35FF)
+![DuckDB](https://img.shields.io/badge/DuckDB-1.5.6-FFF000?logo=duckdb&logoColor=black)
+![Docker Compose](https://img.shields.io/badge/Docker_Compose-2496ED?logo=docker&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-yellow.svg)
 
-| 文档 | 用途 |
-|---|---|
-| [AGENTS.md](./AGENTS.md) | **交接入口**：当前状态、活跃约束、风险、下一步 |
-| [project_specs/README.md](./project_specs/README.md) | **文档导航**：按目标选择 Handbook / Reference / Runbook / Evidence |
-| [Project_Global_Spec.md](./project_specs/overall_spec/Project_Global_Spec.md) | Reference：项目定位与框架约束 |
-| [Metric_Implementation_Guide.md](./project_specs/overall_spec/Metric_Implementation_Guide.md) | Handbook：第一次理解指标链路 |
-| [Metric_Cards.md](./project_specs/overall_spec/Metric_Cards.md) | Handbook：40 个指标的逐项通俗说明 |
-| [Metric_Definitions.md](./project_specs/overall_spec/Metric_Definitions.md) | Reference：40 指标口径（v1.3 冻结） |
-| [Gate_Grading_Scheme.md](./project_specs/overall_spec/Gate_Grading_Scheme.md) | Reference：Gate v2 的 9 条运行正确性规则 |
-| [Warehouse_Design.md](./project_specs/overall_spec/Warehouse_Design.md) | Reference：T 层设计与目录契约 |
-| [Warehouse_Tables.md](./project_specs/overall_spec/Warehouse_Tables.md) | Reference：表、字段、粒度与分区 |
-| [Full_Observation_Runbook.md](./project_specs/overall_spec/Full_Observation_Runbook.md) | **唯一 Tutorial**：从空环境到观测、查询和重置 |
-| [Deployment_And_Operations.md](./project_specs/overall_spec/Deployment_And_Operations.md) | Command Reference：组件、命令含义与排错 |
-| [infra/trino/README.md](./infra/trino/README.md) | Command Reference：Trino 命令、接口、参数与失败语义 |
-| [Acceptance_History.md](./project_specs/overall_spec/Acceptance_History.md) | Evidence：验收数字与已知限制 |
-| [History_And_Decisions.md](./project_specs/overall_spec/History_And_Decisions.md) | History：决策原因与变更记录 |
-| [Mock_Source_Spec.md](./project_specs/mock_generator/Mock_Source_Spec.md) | Reference：生成器数据契约（契约 v2） |
-| [samples/SCHEMA.md](./project_specs/mock_generator/samples/SCHEMA.md) | CSV / JSONL 样本字段字典 |
-| [Data_Agent_Discussion.md](./project_specs/data_agent/Data_Agent_Discussion.md) | Decision / Architecture：Agent service、Skills、六类证据、批流时间模型与工程边界 |
-| [crt-agent/README.md](./crt-agent/README.md) | Agent 工程目录与职责边界（占位，暂无实现） |
+## 以数据质量门禁诊断为主体
 
-## 架构
+CRT 把事实、信任和解释分层：
 
-```
-Mock Generator ──► Kafka(content_events / content_groundtruth)
-                         │
-          ┌──────────────┴──────────────┐
-          ▼                             ▼
-   流① Kafka→ODS                流② ODS→Tier0
-   (S3 + Delta)                 (热度/作弊/在线 → Redis + heat_snapshot)
-          │
-          ▼
-   批：DIM → DWD → DWS → semantic/metric_dict
-          │
-          ▼
-   verify/attribution + verify/heat → GateApp → ops/run_manifest + partition_status
-                                             │
-                                             ├─► 人工查询 / Observer
-                                             └─► crt-agent（只读）→ facts / hypotheses / report
+```text
+业务事实      Generator + groundtruth       原本发生了什么
+数仓事实      Delta DIM / DWD / DWS         按冻结口径算出了什么
+数据信任      Gate v2 + trust artifacts     数仓结果能不能用
+Agent 解释    Evidence + Facts + LLM        为什么、还缺什么、下一步查什么
 ```
 
-- **批**：DIM / DWD / DWS / 语义层 / 对账全部批侧，按 `dt` 幂等重写。
-- **流**：只保留内容热度（F-07）、作弊判定（Q-01）、在线活跃（U-04）。
-- **真值**：归因真值走独立 topic，V-01 用 last-touch 对账。
-- **调度**：Airflow 已切换为 Docker `LocalExecutor + Postgres`，入口 `http://localhost:8080`（`admin/admin`）；
-  当前两个 DAG 已暂停，手工触发。Airflow worker 通过 Docker socket 提交一次性 Spark 容器。
+CRT Agent 不能覆盖前三层。它不会重算 Gate、修改 Delta、重跑 Airflow，也不会把血缘或 LLM 推测写成已确认根因。
+
+## 全链路概览
+
+```text
+Generator
+   │
+   ├─ content_events ─────► Kafka ─────► ODS/events
+   │                                      ├─ Tier0 流近似
+   │                                      └─ 批 DIM/DWD/DWS
+   │
+   └─ content_groundtruth ► Kafka ─────► ODS/groundtruth
+                                          └─ V-01 归因对账
+
+DWS + Verify
+   │
+   ▼
+Gate v2 九条规则
+   ├─ run_manifest
+   ├─ partition_status
+   └─ gate-report.json / markdown
+   │
+   ▼
+CRT Agent
+   ├─ EvidenceBundle
+   ├─ SemanticContext
+   ├─ FactSheet
+   ├─ Skill + Sufficiency
+   ├─ Cube/DuckDB Probe
+   ├─ LLM Claims
+   └─ Validated Report
+```
+
+## 重点：CRT Agent
+
+CRT Agent 是独立只读诊断服务，默认以一次完整 Gate run 作为一个 Case。
+
+```text
+START
+  │
+  ▼
+create_case
+  ▼
+collect_evidence
+  ▼
+prepare_semantic_context
+  ▼
+build_fact_sheet
+  ▼
+resolve_skills
+  ▼
+assess_sufficiency
+  │
+  ├─ facts_only / stop ───────────────┐
+  │                                   │
+  ├─ analysis_ready → run_analysis    │
+  │                    → validate     │
+  │                                   │
+  └─ needs_probe → run_probes         │
+                   → rebuild facts    │
+                   → reassess         │
+                                      ▼
+                                render_report
+                                      ▼
+                                persist_result
+                                      ▼
+                                     END
+```
+
+Agent 的关键约束：
+
+- Gate、Runtime、Lineage、Semantic、Probe、History 六类证据统一进入 `EvidenceBundle`；
+- Fact 必须引用具体 Evidence；
+- Probe 是原始观察，不是事实或根因；
+- LLM 只生成候选解释和只读检查建议；
+- 机械校验检查引用、数据集权限和禁止动作；
+- LLM 失败时仍保留 facts-only 报告；
+- 每个节点有 PostgreSQL checkpoint；
+- 支持 `run / pause / resume / cancel`；
+- 不使用开放 Text2SQL。
+
+### 受控 Cube Probe
+
+```text
+诊断证据缺口
+  → Probe Capability
+  → LLM 生成 Cube Query JSON
+  → Cube 校验并编译 SQL
+  → DuckDB 查询 SeaweedFS Delta
+  → 小样本 Schema 检查
+  → LLM 样本语义判断
+  → human approval
+  → 正式只读查询
+  → PROBE Evidence
+```
+
+LLM 不接触物理 SQL、表路径或 DuckDB 执行接口。Cube 负责语义成员和 access policy，DuckDB 只负责执行。
 
 ## 快速开始
 
+前置：Docker Compose、JDK 11、Maven、Python 3.11 和 `uv`。
+
+### 1. 准备本地配置与运行依赖
+
 ```bash
-# 单次完整流程：构建 → 中间件 → 流 → 生成器 → Batch → Verify → Gate → 观测
-PROFILE=observation-normal \
-RUN_NAME="observation-normal-$(date +%Y%m%d-%H%M%S)" \
-DAYS=3 \
+cd /path/to/Community_Real_Time
+cp infra/seaweedfs/s3.example.json infra/seaweedfs/s3.json
+mvn -s RealTime/settings.xml \
+  -f infra/jars/pom.xml \
+  -B dependency:copy-dependencies \
+  -DoutputDirectory="$PWD/infra/jars"
+```
+
+### 2. 一键运行完整观测
+
+```bash
 TARGET_DT=auto \
+DAYS=3 \
+PROFILE=observation-normal \
 infra/scripts/run_observation.sh
 ```
 
-逐步命令、每阶段预期状态、通过条件和失败恢复见
-[Full_Observation_Runbook.md](./project_specs/overall_spec/Full_Observation_Runbook.md)。
-组件落点、配置和调试地图见
-[Deployment_And_Operations.md](./project_specs/overall_spec/Deployment_And_Operations.md)。
+脚本会构建数仓与 Generator，恢复 Kafka、Redis、SeaweedFS、Airflow，随后运行流、
+生成器、批处理、Verify、Gate 和观测产物。
 
-查询入口：
+需要查询面时，可在数据落盘后启动 Trino：
 
-| 入口 | 用途 |
-|---|---|
-| `infra/scripts/run_observability.sh` | Streamlit 只读 Observer |
-| `bash infra/trino/up.sh` | 登记 Delta 表并启动只读 Trino |
+```bash
+bash infra/trino/up.sh
+```
 
-Trino/DBeaver 的完整操作只在
-[Full_Observation_Runbook.md](./project_specs/overall_spec/Full_Observation_Runbook.md) §5.14；
-命令与接口表见 [infra/trino/README.md](./infra/trino/README.md)。
+需要受控 Probe 时，启动 Cube：
 
-## 当前边界与已知限制
+```bash
+docker compose \
+  --profile cube \
+  -f infra/docker-compose.yml \
+  up -d --build cube
+```
 
-- 不建应用层；不做个性化推荐服务；推荐系统仅为概念预留证据层。
-- 不做终身旅程、不做多触达归因（只 last-touch）。
-- Airflow 已以 Docker `LocalExecutor + Postgres` 运行，并验证 scheduler 可提交 Spark；DAG 仍暂停，避免自动抢跑。
-- 新的 10-29 完整事件天 Gate 为 `pass_with_limitations`；10-28 起步不完整，10-30 被水位截断。
-- ODS 可能含 Kafka 重放重复；DWD 按 `event_id` 去重后才进入指标口径。
-- P3.9 已重跑。V-02 因流快照后仍有迟到事件到达，不再是全零：
-  p50=0、p95≈7.69%、max≈97.69%，Gate 按 G3 limitation 记录。
-- Data Agent 采用独立 service/pipeline 和 Skills；读取 Gate、运行状态、planned/observed lineage、语义知识、受控 Probe 与历史接口，不做 Text2SQL、重跑、修复、补数或回滚。
-- 批侧完整 Gate 以事件日 `dt` 为权威审核单元；流侧另行记录事件时间窗口和 micro-batch 运行证据。当前流代码没有配置 Spark watermark，不能把 micro-batch 边界直接当作完整业务窗口。
+### 3. 配置并运行 Agent
+
+```bash
+cd crt-agent
+cp .env.example .env
+uv sync --extra llm
+uv run alembic upgrade head
+uv run crt-agent semantic import
+```
+
+在 `.env` 中填写 SeaweedFS 访问凭据和所需 LLM Provider；离线时可保持
+`CRT_AGENT_LLM_PROVIDER=none`，Agent 仍会输出 facts-only 报告。
+
+运行一次完整诊断：
+
+```bash
+uv run crt-agent run \
+  --gate-run-id gate-d81d625bd400 \
+  --dt 2026-11-20 \
+  --pipeline-run-id pipeline-xxx \
+  --airflow-dag-id crt_daily_batch \
+  --airflow-run-id manual__2026-11-20
+```
+
+常用运行上下文参数：
+
+```text
+--spark-application-id       Spark application，可重复
+--generator-manifest-path    Generator run manifest
+--include-airflow-task-logs  采集有界失败任务日志
+--stream-window-json         流事件时间窗口
+--focus-finding-id           只分析指定 Gate Finding
+```
+
+### 4. 查看、暂停、恢复与取消
+
+```bash
+uv run crt-agent status <run_id>
+uv run crt-agent inspect <run_id>
+uv run crt-agent pause <run_id>
+uv run crt-agent resume <run_id>
+uv run crt-agent cancel <run_id>
+```
+
+### 5. Cube Probe 验收
+
+```bash
+uv run crt-agent cube-meta
+uv run crt-agent cube-query ../infra/cube/examples/consume_pairing_orphans.json
+```
+
+Probe 进入人工审批后：
+
+```bash
+uv run crt-agent resume <run_id> \
+  --probe-decision approve \
+  --reason "sample matches diagnostic intent"
+```
+
+也可使用：
+
+```text
+--probe-decision reject
+--probe-decision regenerate
+```
+
+## 核心数据与校验
+
+```text
+ODS
+  events / groundtruth
+
+DIM
+  user / item / edge
+
+DWD
+  exposure / click / consume / interaction
+  relation / publish / session
+
+DWS
+  funnel_hourly / channel_hourly / content_daily
+  author_daily / relation_daily / session_daily
+  user_daily / quality_daily / position_daily
+  retention_daily / cold_start_daily
+
+Verify
+  attribution / heat
+
+Gate
+  DR 数据就绪
+  IV 内部不变量和跨层守恒
+  RC 独立来源对账
+```
+
+Gate v2 当前九条规则：
+
+```text
+DR-1-01  目标日 ODS 非空
+IV-1-01  曝光批次展开守恒
+IV-1-02  点击/互动来源链闭环
+IV-1-03  消费 enter/leave 配对
+IV-1-04  DWD 业务键维度解析
+IV-2-01  DWS 漏斗事实守恒
+IV-2-03  作者曝光守恒
+RC-2-01  归因与 groundtruth 对账
+RC-2-02  流批热度同锚点对账
+```
 
 ## 目录
 
 ```text
-src/main/scala/com/hub/     # 数仓：common / stream / batch / verify / app
-RealTime/                   # Mock 生成器（Java）
-infra/                      # compose、jar、脚本、Airflow DAG、Trino 查询面
-project_specs/              # 框架、口径、表、Gate、运行手册
-project_specs/data_agent/   # Data Agent 架构决策
-crt-agent/                  # 独立 Agent service 工程骨架（当前无实现）
+RealTime/      用户行为 Generator
+src/           Spark 批流数仓与 Gate
+infra/         Docker、Airflow、Trino、Cube、观测
+lineage/       planned / observed lineage
+crt-agent/     Python LangGraph 诊断 Agent
 ```
+
+Agent 的主要入口：
+
+```text
+crt-agent/src/crt_agent/contracts/
+crt-agent/src/crt_agent/evidence/
+crt-agent/src/crt_agent/facts/
+crt-agent/src/crt_agent/analysis/
+crt-agent/src/crt_agent/workflow/
+crt-agent/src/crt_agent/service/
+```
+
+## 当前边界
+
+- 流任务使用 `foreachBatch`，没有 Spark watermark；
+- micro-batch 边界不等于完整事件时间窗口；
+- ODS 保留 Kafka 重放重复，DWD 才按 `event_id` 去重；
+- V-02 非零可能来自迟到数据和输入窗口变化；
+- Cube 是 Probe 查询面，不是主链真值层；
+- 当前单轮 Probe，`regenerate` 会停止当前查询而不自动重写；
+- LLM 解释需要人工判断语义质量。
+
+## 验证
+
+```bash
+cd crt-agent
+./scripts/check.sh
+```
+
+覆盖单元测试、Ruff、mypy 和 LangMigrate 检查。
+
+## License
+
+本项目采用 [MIT License](LICENSE)。

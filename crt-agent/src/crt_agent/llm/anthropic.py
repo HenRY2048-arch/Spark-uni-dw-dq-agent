@@ -1,4 +1,4 @@
-"""Anthropic 适配器。"""
+"""调用 Anthropic 模型。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from .base import LLMAdapter
 
 
 class AnthropicAdapter(LLMAdapter):
-    """由 Anthropic SDK 提供支持的适配器。"""
+    """通过 Anthropic SDK 发送聊天请求。"""
 
     def __init__(
         self,

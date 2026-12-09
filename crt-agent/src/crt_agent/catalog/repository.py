@@ -1,4 +1,4 @@
-"""Catalog 只读 repository 查询。"""
+"""查询数据库中的表、Gate、Skill 和血缘。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .models import (
 
 
 class DatasetRepository:
-    """Dataset 与 alias 查询。"""
+    """按 ID 或别名查找表。"""
 
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -33,7 +33,7 @@ class DatasetRepository:
 
 
 class GateRepository:
-    """Gate 定义及版本查询。"""
+    """查找 Gate 及其某个版本。"""
 
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -57,7 +57,7 @@ class GateRepository:
 
 
 class SkillRepository:
-    """Skill 查询。"""
+    """查找 Skill。"""
 
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -67,7 +67,7 @@ class SkillRepository:
 
 
 class LineageRepository:
-    """lineage 边查询。"""
+    """查找上游血缘。"""
 
     def __init__(self, session: Session) -> None:
         self._session = session

@@ -1,4 +1,4 @@
-"""与业务 Schema 解耦的 JSON 和 Markdown 报告渲染。"""
+"""把报告内容写成 JSON 和 Markdown。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from crt_agent.persistence.object_store import ObjectStore
 
 @dataclass(frozen=True)
 class ReportSection:
-    """一个面向人阅读的报告章节。"""
+    """报告中的一个章节，可以放文字、列表或表格。"""
 
     title: str
     body: str | None = None
@@ -29,7 +29,7 @@ class ReportSection:
 
 @dataclass(frozen=True)
 class ReportPaths:
-    """本地 JSON 与 Markdown 报告路径。"""
+    """写完后得到的 JSON 和 Markdown 文件路径。"""
 
     json_path: Path
     markdown_path: Path
@@ -41,7 +41,7 @@ def render_markdown(
     metadata: Mapping[str, object] | None = None,
     sections: Sequence[ReportSection] = (),
 ) -> str:
-    """渲染确定性的、面向人阅读的报告。"""
+    """把标题、元数据和章节排成 Markdown 文本。"""
     lines = [f"# {_escape(title)}", ""]
     if metadata:
         lines.extend(["## Metadata", ""])
@@ -77,7 +77,7 @@ async def write_report_bundle(
     object_store: ObjectStore | None = None,
     object_prefix: str | None = None,
 ) -> ReportPaths:
-    """写入本地 JSON/Markdown，并可选择性镜像到 S3。"""
+    """同时写本地 JSON/Markdown；需要时再复制一份到 S3。"""
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
     json_path = directory / f"{stem}.json"
