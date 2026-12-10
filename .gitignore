@@ -136,7 +136,6 @@ infra/seaweedfs/s3.json
 .cache/
 
 # ---- Documentation ----
-# 仓库只保留根目录 README；其余文档、规约、笔记、报告和知识库均只留本地。
 *.md
 !/README.md
 *.markdown
@@ -160,6 +159,7 @@ project_specs/
 crt-agent/SEMANTIC_CATALOG.md
 crt-agent/GateReportSample.json
 crt-agent/**/local/
+crt-agent/.langgraph_api/
 /local/
 **/.reports/
 ops/reports/

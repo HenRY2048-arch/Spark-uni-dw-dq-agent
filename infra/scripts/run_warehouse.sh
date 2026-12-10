@@ -83,13 +83,17 @@ shift
 #   --master local[2]     单机 2 线程，够本地小数据；
 #   --driver-memory 2g    控制 WSL2 内存；
 #   --driver-java-options 让 Config 读到 topic 覆盖；
+#   --conf                Spark Event Log 写入共享 volume，供 History Server 回看；
 #   --jars                运行期依赖；
 #   --class               GateApp / BatchApp 等入口类；
 #   挂载的薄 jar          数仓代码本身。
-exec docker compose -f "$here/../docker-compose.yml" --profile tools run --rm \
+exec docker compose -f "$here/../docker-compose.yml" --profile tools run --rm --service-ports \
   --entrypoint /opt/spark/bin/spark-submit spark \
   --master 'local[2]' --driver-memory 2g \
   --driver-java-options "-Dkafka.topic.events=${CRT_TOPIC_EVENTS:-content_events} -Dkafka.topic.truth=${CRT_TOPIC_TRUTH:-content_groundtruth}" \
+  --conf spark.eventLog.enabled=true \
+  --conf spark.eventLog.dir=file:///opt/spark-events \
+  --conf spark.eventLog.compress=true \
   --jars "$jar_list" \
   --class "$class" \
   /opt/crt/warehouse/crt-warehouse-0.1.0.jar "$@"

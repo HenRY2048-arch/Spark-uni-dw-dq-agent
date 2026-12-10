@@ -16,6 +16,7 @@ AWS_SDK_JAR="$ROOT/infra/jars/aws-java-sdk-bundle-1.12.262.jar"
 }
 
 docker compose -f "$COMPOSE" up -d kafka seaweedfs redis
+docker compose -f "$COMPOSE" --profile history up -d spark-history-server
 
 for service in kafka redis; do
   ready=false

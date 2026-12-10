@@ -21,9 +21,12 @@ jar_list="/opt/crt/warehouse/crt-warehouse-0.1.0.jar,$(printf "%s," \
 
 script="${1:?用法: run_shell.sh <容器内脚本路径>}"
 
-exec docker compose -f "$here/../docker-compose.yml" --profile tools run --rm \
+exec docker compose -f "$here/../docker-compose.yml" --profile tools run --rm --service-ports \
   --entrypoint /opt/spark/bin/spark-shell spark \
   --master 'local[2]' --driver-memory 2g \
+  --conf spark.eventLog.enabled=true \
+  --conf spark.eventLog.dir=file:///opt/spark-events \
+  --conf spark.eventLog.compress=true \
   --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension \
   --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog \
   --conf spark.hadoop.fs.s3a.endpoint=http://seaweedfs:8333 \

@@ -128,6 +128,7 @@ services:
       - ./:/opt/crt/infra                 # compose / 配置
       - ../target:/opt/crt/warehouse:ro   # 数仓薄 jar（mvn package 产物）
       - ../lineage:/opt/crt/lineage       # OpenLineage 标准 RunEvent 输出
+      - spark-events:/opt/spark-events    # Spark History 事件日志
     environment:
       CRT_PIPELINE_RUN_ID: ${CRT_PIPELINE_RUN_ID:-}
       CRT_AIRFLOW_DAG_ID: ${CRT_AIRFLOW_DAG_ID:-}
@@ -191,6 +192,8 @@ services:
       CRT_AIRFLOW_RUN_ID: ${CRT_AIRFLOW_RUN_ID:-}
       CRT_OBSERVED_LINEAGE_ENABLED: ${CRT_OBSERVED_LINEAGE_ENABLED:-true}
       CRT_OBSERVED_LINEAGE_LONG_RUNNING: ${CRT_OBSERVED_LINEAGE_LONG_RUNNING:-false}
+    ports:
+      - "4041:4040"                       # 流作业实时 Spark UI
     mem_limit: 3g
  
   # spark history-server
@@ -198,11 +201,17 @@ services:
     image: apache/spark:3.5.3
     container_name: crt-history-server
     profiles: ["tools", "stream", "history"] 
-    command: ["org.apache.spark.deploy.history.HistoryServer"]   
+    user: "0:0"
+    restart: unless-stopped
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.history.HistoryServer"]
     ports:
     - "18080:18080"
     environment:
-    - SPARK_HISTORY_OPTS=-Dspark.history.fs.logDirectory=file:///opt/spark-events
+      SPARK_HISTORY_OPTS: >-
+        -Dspark.history.fs.logDirectory=file:///opt/spark-events
+        -Dspark.history.fs.update.interval=10s
+        -Dspark.history.fs.cleaner.enabled=true
+        -Dspark.history.fs.cleaner.maxAge=7d
     volumes:
     - spark-events:/opt/spark-events
     mem_limit: 1g                              

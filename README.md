@@ -105,10 +105,12 @@ Agent 的关键约束：
 
 - Gate、Runtime、Lineage、Semantic、Probe、History 六类证据统一进入 `EvidenceBundle`；
 - Fact 必须引用具体 Evidence；
-- Probe 是原始观察，不是事实或根因；
+- Probe 原始结果是观察，不直接等于根因；已完成 Probe 会转换为可引用事实；
 - LLM 只生成候选解释和只读检查建议；
+- Query、样本判断和 Claim 使用 Provider JSON mode 与严格响应契约；
 - 机械校验检查引用、数据集权限和禁止动作；
 - LLM 失败时仍保留 facts-only 报告；
+- Markdown 使用业务语言和术语说明，机器引用保留在 JSON；
 - 每个节点有 PostgreSQL checkpoint；
 - 支持 `run / pause / resume / cancel`；
 - 不使用开放 Text2SQL。
@@ -126,9 +128,12 @@ Agent 的关键约束：
   → human approval
   → 正式只读查询
   → PROBE Evidence
+  → Probe 结果事实与确定性分布
+  → FactSheet / Claims
 ```
 
 LLM 不接触物理 SQL、表路径或 DuckDB 执行接口。Cube 负责语义成员和 access policy，DuckDB 只负责执行。
+Probe 返回后，代码会计算记录数、用户/会话/内容覆盖和时间分布，不把这些可由数据直接得出的统计留给推测。
 
 ## 快速开始
 
@@ -156,6 +161,17 @@ infra/scripts/run_observation.sh
 
 脚本会构建数仓与 Generator，恢复 Kafka、Redis、SeaweedFS、Airflow，随后运行流、
 生成器、批处理、Verify、Gate 和观测产物。
+
+Spark 观察面：
+
+```text
+批处理实时 UI    http://localhost:4040
+流任务实时 UI    http://localhost:4041
+已完成任务历史   http://localhost:18080
+```
+
+History Server 随基础环境启动，批处理、流任务和 spark-shell 的 Event Log
+都会保留 7 天。
 
 需要查询面时，可在数据落盘后启动 Trino：
 
@@ -189,9 +205,11 @@ uv run crt-agent semantic import
 
 ```bash
 uv run crt-agent run \
+  --run-id run-example \
   --gate-run-id gate-d81d625bd400 \
   --dt 2026-11-20 \
   --pipeline-run-id pipeline-xxx \
+  --generator-manifest-path ../RealTime/data_files/run_manifest/observation-xxx.json \
   --airflow-dag-id crt_daily_batch \
   --airflow-run-id manual__2026-11-20
 ```
@@ -215,6 +233,10 @@ uv run crt-agent pause <run_id>
 uv run crt-agent resume <run_id>
 uv run crt-agent cancel <run_id>
 ```
+
+`run_id` 是持久化主键：未完成的审批 Run 必须用 `resume` 来执行上一个仍存 checkpoint 的任务，不能重复执行同一个
+`run` 命令；需要从头重跑时使用新的 `run_id`。报告生成到
+`crt-agent/local/reports/<run_id>/`，属于本地运行产物并已被 Git 忽略。
 
 ### 5. Cube Probe 验收
 
@@ -290,7 +312,7 @@ lineage/       planned / observed lineage
 crt-agent/     Python LangGraph 诊断 Agent
 ```
 
-Agent 的主要入口：
+Agent 的主要入口如下：
 
 ```text
 crt-agent/src/crt_agent/contracts/
@@ -300,16 +322,25 @@ crt-agent/src/crt_agent/analysis/
 crt-agent/src/crt_agent/workflow/
 crt-agent/src/crt_agent/service/
 ```
+## 示例产出
+
+- 本项目初步测试通过的示例见 `runs/case-88d46b55bab54036/reports/run-20261210-probe-v11/report.json` 和 `runs/case-88d46b55bab54036/reports/run-20261210-probe-v11/report.md`
 
 ## 当前边界
 
 - 流任务使用 `foreachBatch`，没有 Spark watermark；
+- 分布式计算需自行部署；
 - micro-batch 边界不等于完整事件时间窗口；
 - ODS 保留 Kafka 重放重复，DWD 才按 `event_id` 去重；
 - V-02 非零可能来自迟到数据和输入窗口变化；
 - Cube 是 Probe 查询面，不是主链真值层；
 - 当前单轮 Probe，`regenerate` 会停止当前查询而不自动重写；
 - LLM 解释需要人工判断语义质量。
+
+## 当前尚存或未知的问题
+
+- 产出报告可能存在两种说法，即 Gate run 产物完整性 = complete、整个 EvidenceBundle 采集状态 = partial，虽不影响整体判断结果，但易被混淆，它的实际意思是：- Gate、Probe 和 Facts 都正确，只是存在运行时血缘的缺失；
+- 不同的 LLM 模型的边界和效果不同，尤其注意输出模式和其他未知的支持，本项目 README 指向的示例初次产出采用 deepseek-flash。
 
 ## 验证
 
