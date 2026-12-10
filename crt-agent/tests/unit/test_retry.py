@@ -19,7 +19,10 @@ class FlakyAdapter(LLMAdapter):
         system: str,
         user: str,
         max_tokens: int = 1024,
+        *,
+        json_mode: bool = False,
     ) -> tuple[str, int, int]:
+        _ = (system, user, max_tokens, json_mode)
         self.calls += 1
         if self.calls < 3:
             raise RuntimeError("503 temporarily unavailable")
@@ -51,7 +54,10 @@ class PermanentFailure(LLMAdapter):
         system: str,
         user: str,
         max_tokens: int = 1024,
+        *,
+        json_mode: bool = False,
     ) -> tuple[str, int, int]:
+        _ = (system, user, max_tokens, json_mode)
         raise ValueError("invalid request")
 
 

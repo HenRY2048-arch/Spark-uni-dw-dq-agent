@@ -15,7 +15,7 @@ from crt_agent.contracts.models import (
 )
 from crt_agent.evidence.models import EvidenceBundle
 from crt_agent.facts.semantic import SemanticContextBuildResult
-from crt_agent.llm.base import LLMAdapter
+from crt_agent.llm.base import LLMAdapter, LLMOutputTruncatedError
 
 from .json_output import extract_json_object
 
@@ -92,25 +92,30 @@ class ClaimGenerator:
             "你只能输出候选解释或评估，不能声称已确认根因。"
             "所有 evidence_refs 和 fact_ids 必须来自输入。"
             "检查建议只能提出只读核验，不能提出重跑、修复、补数或修改状态。"
-            "只能输出 JSON，格式为 "
-            '{"claims":[{"kind":"hypothesis|assessment","statement":"...",'
-            '"evidence_refs":["..."],"fact_ids":["..."],'
-            '"limitations":["..."],"confidence":0.0}],'
-            '"recommendations":[{"statement":"...","evidence_refs":["..."],'
-            '"fact_ids":["..."],"limitations":["..."]}]}。'
+            "如果输入中存在 probe_result、probe_distribution、probe_semantic_match 或 probe_approval 事实，"
+            "必须优先纳入解释，不得建议重复执行已经完成的 Probe 检查。"
+            "面向不熟悉物理表字段的读者，使用业务语言；不要机械复制原始字段名、英文缩写或长 ID。"
+            "首次出现“未配对消费记录”“实际血缘”等专业术语时，必须在同一句中用通俗中文解释。"
+            "先输出事实评估，再输出候选假设；建议只能针对现有 Probe 仍无法回答的剩余不确定性。"
+            "只输出一个 JSON 对象，不得输出 Markdown 代码块、前后说明或推理过程。"
+            "顶层字段必须且仅可为 claims 和 recommendations。"
+            "claims 最多 3 条，recommendations 最多 3 条，每条 statement 最多 240 个字符。"
+            "claims 和 recommendations 必须是数组，并严格遵循 response_contract.example。"
         )
         user_payload = json.dumps(context, ensure_ascii=False, sort_keys=True)
         last_error: Exception | None = None
+        output_budget = 2400
         for attempt in range(1, self._max_attempts + 1):
             feedback = ""
             if last_error is not None:
                 feedback = f"\n上次输出无效，请修正：{last_error}"
-            text, _, _ = await self._llm.complete(
-                system,
-                user_payload + feedback,
-                max_tokens=1600,
-            )
             try:
+                text, _, _ = await self._llm.complete(
+                    system,
+                    user_payload + feedback,
+                    max_tokens=output_budget,
+                    json_mode=True,
+                )
                 payload = extract_json_object(text)
                 raw_claims = payload.get("claims")
                 if not isinstance(raw_claims, list):
@@ -118,10 +123,18 @@ class ClaimGenerator:
                 raw_recommendations = payload.get("recommendations", [])
                 if not isinstance(raw_recommendations, list):
                     raise ValueError("recommendations 必须是数组")
+                if len(raw_claims) > 3:
+                    raise ValueError("claims 最多允许 3 条")
+                if len(raw_recommendations) > 3:
+                    raise ValueError("recommendations 最多允许 3 条")
                 claim_drafts = [_ClaimDraft.model_validate(item) for item in raw_claims]
                 recommendation_drafts = [
                     _RecommendationDraft.model_validate(item) for item in raw_recommendations
                 ]
+                if any(len(draft.statement) > 240 for draft in claim_drafts):
+                    raise ValueError("claim statement 最多允许 240 个字符")
+                if any(len(draft.statement) > 240 for draft in recommendation_drafts):
+                    raise ValueError("recommendation statement 最多允许 240 个字符")
                 return ClaimGenerationResult(
                     claims=tuple(
                         AnalysisClaim(
@@ -144,6 +157,9 @@ class ClaimGenerator:
                         for draft in recommendation_drafts
                     ),
                 )
+            except LLMOutputTruncatedError as exc:
+                last_error = exc
+                output_budget = min(output_budget * 2, 4096)
             except ValueError as exc:
                 last_error = exc
         raise ClaimGenerationError(
@@ -186,6 +202,22 @@ def _build_context(
             "gate_run_id": case.gate_run_id,
         },
         "facts": [fact.model_dump(mode="json") for fact in facts],
+        "probe_facts": [
+            fact.model_dump(mode="json")
+            for fact in facts
+            if fact.fact_type
+            in {
+                "probe_result",
+                "probe_distribution",
+                "probe_semantic_match",
+                "probe_approval",
+            }
+        ],
+        "glossary": {
+            "未配对消费记录": ("用户离开内容时，没有找到该用户在同一会话中更早进入该内容的记录"),
+            "实际血缘": "本次任务实际读取和写出了哪些数据",
+            "数据可信检查": "判断目标日数据是否可以继续供下游使用的规则检查",
+        },
         "conflicts": [fact.model_dump(mode="json") for fact in fact_sheet.conflicts],
         "missing_evidence": list(fact_sheet.missing_evidence),
         "gate_semantics": {
@@ -196,6 +228,7 @@ def _build_context(
         "selected_skills": selected_skills,
         "allowed_fact_ids": fact_ids,
         "allowed_evidence_ids": sorted(evidence_ids),
+        "response_contract": _claim_response_contract(),
         "evidence_summaries": [
             {
                 "evidence_id": evidence_id,
@@ -207,4 +240,50 @@ def _build_context(
             for evidence_id in sorted(evidence_ids)[:20]
             if (item := evidence_by_id.get(evidence_id)) is not None
         ],
+    }
+
+
+def _claim_response_contract() -> dict[str, Any]:
+    """Return the exact JSON contract expected from the claim generator."""
+
+    return {
+        "top_level_fields": ["claims", "recommendations"],
+        "max_claims": 3,
+        "max_recommendations": 3,
+        "max_statement_chars": 240,
+        "allowed_claim_kinds": ["hypothesis", "assessment"],
+        "claim_fields": [
+            "kind",
+            "statement",
+            "evidence_refs",
+            "fact_ids",
+            "limitations",
+            "confidence",
+        ],
+        "recommendation_fields": [
+            "statement",
+            "evidence_refs",
+            "fact_ids",
+            "limitations",
+        ],
+        "example": {
+            "claims": [
+                {
+                    "kind": "hypothesis",
+                    "statement": "可能是主事件中的 enter_item 在进入 ODS 前缺失",
+                    "evidence_refs": ["ev-gate-example"],
+                    "fact_ids": ["fact-example"],
+                    "limitations": ["仍需结合运行状态排除作业失败"],
+                    "confidence": 0.6,
+                }
+            ],
+            "recommendations": [
+                {
+                    "statement": "只读核对 orphan leave 的 session 和 item 键分布",
+                    "evidence_refs": ["ev-gate-example"],
+                    "fact_ids": ["fact-example"],
+                    "limitations": [],
+                }
+            ],
+        },
     }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx
 
-from .base import LLMAdapter
+from .base import LLMAdapter, LLMOutputTruncatedError
 
 
 class OllamaAdapter(LLMAdapter):
@@ -29,6 +29,8 @@ class OllamaAdapter(LLMAdapter):
         system: str,
         user: str,
         max_tokens: int = 1024,
+        *,
+        json_mode: bool = False,
     ) -> tuple[str, int, int]:
         payload = {
             "model": self._model,
@@ -39,10 +41,14 @@ class OllamaAdapter(LLMAdapter):
             "stream": False,
             "options": {"num_predict": max_tokens},
         }
+        if json_mode:
+            payload["format"] = "json"
         async with httpx.AsyncClient(timeout=self._timeout_seconds) as client:
             response = await client.post(f"{self._base_url}/api/chat", json=payload)
             response.raise_for_status()
         data = response.json()
+        if data.get("done_reason") == "length":
+            raise LLMOutputTruncatedError("model output reached num_predict")
         return (
             data.get("message", {}).get("content", ""),
             int(data.get("prompt_eval_count", 0)),

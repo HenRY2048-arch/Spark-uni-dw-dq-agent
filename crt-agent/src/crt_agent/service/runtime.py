@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -56,9 +56,19 @@ async def _open_agent_graph(
         object_store = build_object_store(settings)
         skill_registry = SkillRegistry.discover(settings.skills_dir)
         llm = build_llm_from_settings(settings)
-        claim_generator = ClaimGenerator(llm) if llm is not None else None
-        cube_query_generator = CubeProbeQueryGenerator(llm) if llm is not None else None
-        cube_sample_matcher = CubeProbeSampleMatcher(llm) if llm is not None else None
+        claim_generator = (
+            ClaimGenerator(llm, max_attempts=settings.llm_max_attempts) if llm is not None else None
+        )
+        cube_query_generator = (
+            CubeProbeQueryGenerator(llm, max_attempts=settings.llm_max_attempts)
+            if llm is not None
+            else None
+        )
+        cube_sample_matcher = (
+            CubeProbeSampleMatcher(llm, max_attempts=settings.llm_max_attempts)
+            if llm is not None
+            else None
+        )
         nodes = AgentNodes(
             evidence_runtime=evidence_runtime,
             evidence_store=SeaweedEvidenceStore(object_store),
@@ -96,10 +106,17 @@ async def run_case(
                 CrtAgentState.initial(run_id=run_id, case=case),
                 config=config,
             )
+            state, interrupted = _state_from_graph_result(result)
+            if interrupted:
+                return await _record_graph_interrupt(
+                    runtime,
+                    run_id,
+                    state,
+                )
         except Exception as exc:
             await _mark_run_failed(graph, runtime, run_id, config, exc)
             raise
-    return CrtAgentState.model_validate(result)
+    return state
 
 
 async def resume_run(
@@ -128,10 +145,58 @@ async def resume_run(
                 Command(resume=resume_payload) if resume_payload is not None else None
             )
             result = await graph.ainvoke(resume_input, config=config)
+            state, interrupted = _state_from_graph_result(result)
+            if interrupted:
+                return await _record_graph_interrupt(
+                    runtime,
+                    run_id,
+                    state,
+                )
         except Exception as exc:
             await _mark_run_failed(graph, runtime, run_id, config, exc)
             raise
-    return CrtAgentState.model_validate(result)
+    return state
+
+
+def _state_from_graph_result(result: object) -> tuple[CrtAgentState, bool]:
+    """Convert a LangGraph result into root state and interrupt presence."""
+
+    if isinstance(result, CrtAgentState):
+        return result, False
+    if not isinstance(result, Mapping):
+        raise TypeError(f"Unexpected LangGraph result type: {type(result).__name__}")
+    payload = dict(result)
+    interrupts = payload.pop("__interrupt__", None)
+    state = CrtAgentState.model_validate(payload)
+    return state, bool(interrupts)
+
+
+async def _record_graph_interrupt(
+    runtime: EvidenceRuntime,
+    run_id: str,
+    state: CrtAgentState,
+) -> CrtAgentState:
+    """Persist an interrupt as a resumable paused run instead of a CLI failure."""
+
+    now = datetime.now(UTC)
+    node = state.control.current_node or state.control.last_completed_node or "runtime"
+    control = RunControlState.model_validate(
+        {
+            **state.control.model_dump(),
+            "status": "paused",
+            "current_node": node,
+            "terminal_reason": "graph interrupt",
+            "finished_at": None,
+        }
+    )
+    state = state.model_copy(update={"control": control, "updated_at": now})
+    with runtime.database.session() as session:
+        AgentRunRepository(session).update(
+            run_id,
+            status="paused",
+            current_node=node,
+        )
+    return state
 
 
 def _resume_payload(

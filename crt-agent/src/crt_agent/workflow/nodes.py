@@ -439,6 +439,11 @@ class AgentNodes:
             stream_windows=case.stream_windows,
         )
         query_hash = _cube_query_hash(query)
+        payload = {
+            **payload,
+            "capability_id": capability.capability_id,
+            "query_hash": query_hash,
+        }
         item = EvidenceItem.build(
             evidence_type=EvidenceType.PROBE,
             subtype=subtype,
@@ -1013,12 +1018,10 @@ def _report_sections(state: CrtAgentState) -> tuple[ReportSection, ...]:
     sheet = report.fact_sheet
     sections = [
         ReportSection(
-            title="报告权威",
+            title="报告定位",
             items=(
-                f"report_type={report.report_type}",
-                f"authority={report.authority}",
-                f"bundle_id={report.bundle_id}",
-                f"contract_hash={report.contract_hash or 'unknown'}",
+                f"结果类型：{_report_type_label(report.report_type)}",
+                f"使用边界：{_report_authority_label(report.authority)}",
             ),
         ),
         ReportSection(
@@ -1031,7 +1034,15 @@ def _report_sections(state: CrtAgentState) -> tuple[ReportSection, ...]:
         ),
         ReportSection(
             title="缺失证据",
-            items=sheet.missing_evidence,
+            items=tuple(_humanize_limitation(item) for item in sheet.missing_evidence),
+        ),
+        ReportSection(
+            title="关键术语",
+            items=(
+                "未配对消费记录：用户离开内容时，没有找到该用户在同一会话中更早进入该内容的记录。",
+                "实际血缘：本次任务实际读取和写出了哪些数据。",
+                "数据可信检查：判断目标日数据是否可以继续供下游使用的规则检查。",
+            ),
         ),
     ]
     if report.analysis_claims:
@@ -1039,11 +1050,7 @@ def _report_sections(state: CrtAgentState) -> tuple[ReportSection, ...]:
             ReportSection(
                 title="候选解释",
                 items=tuple(
-                    (
-                        f"[{claim.kind}] {claim.statement}"
-                        f" | evidence={', '.join(claim.evidence_refs)}"
-                        f" | facts={', '.join(claim.fact_ids) or 'none'}"
-                    )
+                    f"[{_claim_kind_label(claim.kind)}] {claim.statement}"
                     for claim in report.analysis_claims
                 ),
             )
@@ -1053,19 +1060,14 @@ def _report_sections(state: CrtAgentState) -> tuple[ReportSection, ...]:
             ReportSection(
                 title="只读检查建议",
                 items=tuple(
-                    (
-                        f"{recommendation.statement}"
-                        f" | evidence={', '.join(recommendation.evidence_refs)}"
-                        f" | facts={', '.join(recommendation.fact_ids) or 'none'}"
-                    )
-                    for recommendation in report.check_recommendations
+                    f"{recommendation.statement}" for recommendation in report.check_recommendations
                 ),
             )
         )
     if report.validation_result is not None:
         sections.append(
             ReportSection(
-                title="机械校验",
+                title="一致性检查",
                 items=(
                     (
                         "通过"
@@ -1078,9 +1080,58 @@ def _report_sections(state: CrtAgentState) -> tuple[ReportSection, ...]:
     if report.errors:
         sections.append(ReportSection(title="运行错误", items=report.errors))
     if report.limitations:
-        sections.append(ReportSection(title="报告限制", items=report.limitations))
+        sections.append(
+            ReportSection(
+                title="报告限制",
+                items=tuple(_humanize_limitation(item) for item in report.limitations),
+            )
+        )
     return tuple(sections)
 
 
 def _fact_report_line(fact: Fact) -> str:
-    return f"{fact.statement} | evidence={', '.join(fact.evidence_refs)} | fact_id={fact.fact_id}"
+    return fact.statement
+
+
+def _report_type_label(value: str) -> str:
+    return {
+        "facts_only": "仅展示已确认事实",
+        "analysis": "已确认事实与候选解释",
+        "partial": "部分分析，核心解释未通过检查",
+        "failed": "系统诊断失败",
+    }.get(value, value)
+
+
+def _report_authority_label(value: str) -> str:
+    return {
+        "facts_only": "只陈述证据可以直接支持的内容，不给出根因结论",
+        "facts_and_hypotheses": "事实为确定信息，候选解释仍需人工判断",
+        "system_diagnostic": "仅描述系统执行情况，不作为业务结论",
+    }.get(value, value)
+
+
+def _claim_kind_label(value: str) -> str:
+    return {"assessment": "评估", "hypothesis": "假设"}.get(value, value)
+
+
+def _humanize_limitation(value: str) -> str:
+    if value == "EvidenceBundle 状态为 partial":
+        return "部分证据来源未完整采集。"
+    if value == "缺少必需证据类型：probe":
+        return "缺少只读查询证据。"
+    prefix = "必需来源 "
+    if value.startswith(prefix) and " 状态为 " in value:
+        source, remainder = value[len(prefix) :].split(" 状态为 ", 1)
+        status = remainder.split("：", 1)[0]
+        reason = remainder.split("：", 1)[1] if "：" in remainder else ""
+        source_label = {"lineage": "实际血缘证据"}.get(source, source)
+        if source == "lineage":
+            return (
+                "运行血缘证据不完整：有一个后台 Spark 会话没有正常结束。"
+                "该限制只影响运行证据，不能单独解释业务数据异常。"
+            )
+        message = f"{source_label}未完整采集（状态：{status}）。"
+        if reason:
+            message += reason.replace("OpenLineage 生产端", "OpenLineage 采集端")
+        return message
+    return value

@@ -151,6 +151,43 @@ def test_resume_payload_uses_probe_approval_decision() -> None:
     assert payload == {"action": "approve", "reason": "looks good"}
 
 
+def test_graph_result_strips_interrupt_metadata() -> None:
+    state = CrtAgentState.initial(run_id="run-1", case=_case())
+    result = {
+        **state.model_dump(mode="python"),
+        "__interrupt__": [SimpleNamespace(value={"action": "cube_probe_approval"})],
+    }
+
+    restored, interrupted = service_runtime._state_from_graph_result(result)
+
+    assert interrupted
+    assert restored.run_id == "run-1"
+
+
+async def test_record_graph_interrupt_keeps_pending_checkpoint_untouched() -> None:
+    database = _database()
+    _create_run(database, run_id="run-1", status="running")
+    state = CrtAgentState.initial(run_id="run-1", case=_case())
+    state.control.status = "running"
+    state.control.current_node = "run_probes"
+    state.control.last_completed_node = "run_probes"
+    graph = _FakeGraph()
+
+    paused = await service_runtime._record_graph_interrupt(
+        SimpleNamespace(database=database),  # type: ignore[arg-type]
+        "run-1",
+        state,
+    )
+
+    assert paused.control.status == "paused"
+    assert graph.checkpoint_update is None
+    with database.session() as session:
+        run = AgentRunRepository(session).get("run-1")
+        assert run is not None
+        assert run.status == "paused"
+        assert run.current_node == "run_probes"
+
+
 class _FakeGraph:
     def __init__(self, *, snapshot: object | None = None) -> None:
         self.snapshot = snapshot

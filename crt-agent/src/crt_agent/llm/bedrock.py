@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
-from .base import LLMAdapter
+from .base import LLMAdapter, LLMOutputTruncatedError
 
 
 class BedrockAdapter(LLMAdapter):
@@ -39,7 +39,10 @@ class BedrockAdapter(LLMAdapter):
         system: str,
         user: str,
         max_tokens: int = 1024,
+        *,
+        json_mode: bool = False,
     ) -> tuple[str, int, int]:
+        _ = json_mode
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
             self._executor,
@@ -56,6 +59,8 @@ class BedrockAdapter(LLMAdapter):
             messages=[{"role": "user", "content": [{"text": user}]}],
             inferenceConfig={"maxTokens": max_tokens},
         )
+        if response.get("stopReason") == "max_tokens":
+            raise LLMOutputTruncatedError("model output reached maxTokens")
         text = response["output"]["message"]["content"][0]["text"]
         usage = response.get("usage", {})
         return text, int(usage.get("inputTokens", 0)), int(usage.get("outputTokens", 0))

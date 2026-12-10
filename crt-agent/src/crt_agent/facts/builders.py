@@ -5,6 +5,8 @@ EvidenceBundle，并将返回的 FactSheet 写入 ``CrtAgentState``。
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from collections.abc import Iterable
 from typing import Any, TypeVar
 
@@ -27,9 +29,52 @@ LINEAGE_PLANNED_FACT = "lineage_planned"
 LINEAGE_PRODUCER_STATUS_FACT = "lineage_producer_status"
 LINEAGE_OBSERVED_EVENT_FACT = "lineage_observed_event"
 LINEAGE_UNKNOWN_DATASET_FACT = "lineage_unknown_dataset"
+PROBE_SEMANTIC_MATCH_FACT = "probe_semantic_match"
+PROBE_APPROVAL_FACT = "probe_approval"
+PROBE_RESULT_FACT = "probe_result"
+PROBE_DISTRIBUTION_FACT = "probe_distribution"
 EVIDENCE_CONFLICT_FACT = "evidence_conflict"
 
 _T = TypeVar("_T")
+
+_GATE_LABELS = {
+    "DR-1-01": "目标日数据可用性检查",
+    "IV-1-01": "曝光展开数量检查",
+    "IV-1-02": "点击与互动来源检查",
+    "IV-1-03": "内容消费配对检查",
+    "IV-1-04": "业务维度解析检查",
+    "IV-2-01": "漏斗数量守恒检查",
+    "IV-2-03": "作者曝光汇总检查",
+    "RC-2-01": "归因结果与真值对账",
+    "RC-2-02": "流批热度对账",
+}
+
+_GATE_STATUS_LABELS = {
+    "pass": "已通过",
+    "pass_with_limitations": "通过，但存在已知限制",
+    "needs_confirmation": "需要人工确认",
+    "blocked": "未通过，相关问题会阻断下游使用",
+}
+
+_GATE_ACTION_LABELS = {
+    "G4": "可以继续使用",
+    "G3": "可以继续使用，但必须保留限制说明",
+    "G2": "需要人工确认后再使用",
+    "G0": "当前结果不得继续向下游发布",
+    "safe_auto": "可自动处理",
+}
+
+_PROBE_LABELS = {
+    "cube.consume_pairing_orphans": "内容消费未配对记录",
+    "cube.verify_heat_diff": "流批热度差异",
+    "cube.verify_attribution_diff": "归因对账差异",
+}
+
+_PROBE_GATE_IDS = {
+    "cube.consume_pairing_orphans": "IV-1-03",
+    "cube.verify_heat_diff": "RC-2-02",
+    "cube.verify_attribution_diff": "RC-2-01",
+}
 
 
 def build_fact_sheet(
@@ -54,8 +99,9 @@ def build_fact_sheet(
 
     gate_facts = build_gate_facts(bundle)
     runtime_facts = build_runtime_facts(bundle)
+    probe_facts = build_probe_facts(bundle)
     lineage_facts = build_lineage_facts(bundle)
-    facts = (*gate_facts, *runtime_facts, *lineage_facts)
+    facts = (*gate_facts, *runtime_facts, *probe_facts, *lineage_facts)
     conflicts = build_fact_conflicts(bundle, facts)
 
     return FactSheet(
@@ -130,10 +176,13 @@ def _gate_finding_facts(item: EvidenceItem) -> tuple[Fact, ...]:
         return ()
 
     dataset_ids = _gate_dataset_ids(item)
+    gate_label = _GATE_LABELS.get(gate_id, gate_id)
+    status_label = _GATE_STATUS_LABELS.get(status, status)
+    action_label = _GATE_ACTION_LABELS.get(action, action)
     facts = [
         Fact(
             fact_type=GATE_STATUS_FACT,
-            statement=f"Gate {gate_id} 状态为 {status}，处置为 {action}",
+            statement=f"{gate_label}（{gate_id}）：{status_label}；处置为{action_label}。",
             evidence_refs=(item.evidence_id,),
             dt=_text(item.payload.get("dt")) or item.scope.dt,
             gate_ids=(gate_id,),
@@ -156,7 +205,11 @@ def _gate_finding_facts(item: EvidenceItem) -> tuple[Fact, ...]:
         facts.append(
             Fact(
                 fact_type=GATE_METRIC_VALUE_FACT,
-                statement=f"Gate {gate_id} metric_value={metric_value:g}，threshold={threshold}",
+                statement=_gate_metric_statement(
+                    gate_id,
+                    metric_value,
+                    _text(item.payload.get("detail")),
+                ),
                 evidence_refs=(item.evidence_id,),
                 dt=_text(item.payload.get("dt")) or item.scope.dt,
                 gate_ids=(gate_id,),
@@ -511,6 +564,228 @@ def build_runtime_facts(bundle: EvidenceBundle) -> tuple[Fact, ...]:
         facts.extend(item_facts)
 
     return tuple(facts)
+
+
+def _gate_metric_statement(
+    gate_id: str,
+    metric_value: float,
+    detail: str | None,
+) -> str:
+    values = {
+        key: float(value)
+        for key, value in re.findall(
+            r"([A-Za-z_][A-Za-z0-9_]*)=([0-9]+(?:\.[0-9]+)?)", detail or ""
+        )
+    }
+    if gate_id == "IV-1-03" and {"leave", "matched", "orphan", "dwd_consume"} <= values.keys():
+        return (
+            f"内容消费配对检查：离开记录 {values['leave']:g} 条，"
+            f"其中 {values['matched']:g} 条找到更早的进入记录，"
+            f"{values['orphan']:g} 条未找到可配对记录；"
+            f"消费明细共 {values['dwd_consume']:g} 条。"
+        )
+    summaries = {
+        "DR-1-01": f"目标日可读取事件数为 {metric_value:g}。",
+        "IV-1-01": f"曝光展开后的记录数为 {metric_value:g}，应与曝光批次携带的内容总数一致。",
+        "IV-1-02": f"无法回溯到曝光批次的点击或互动记录数为 {metric_value:g}。",
+        "IV-1-04": f"无法匹配到业务维度的记录数为 {metric_value:g}。",
+        "IV-2-01": "漏斗主题统计与明细层四类行为数量应保持一致。",
+        "IV-2-03": "作者维度的曝光汇总应与明细层总曝光数一致。",
+        "RC-2-01": f"归因结果与独立真值的匹配率为 {metric_value:.2%}。",
+        "RC-2-02": f"流批热度的最大相对差异为 {metric_value:.2%}。",
+    }
+    return summaries.get(gate_id, f"该检查的观测值为 {metric_value:g}。")
+
+
+def build_probe_facts(bundle: EvidenceBundle) -> tuple[Fact, ...]:
+    """Convert controlled Probe evidence into human-readable, citable facts."""
+
+    items = sorted(
+        bundle.items_of_type(EvidenceType.PROBE),
+        key=lambda item: (item.subtype, item.source_key, item.evidence_id),
+    )
+    if not items:
+        return ()
+
+    facts: list[Fact] = []
+    final_capabilities: set[str] = set()
+    for item in items:
+        if item.subtype == "cube_query_result":
+            capability_id = _text(item.payload.get("capability_id"))
+            if capability_id is not None:
+                final_capabilities.add(capability_id)
+
+    for item in items:
+        capability_id = (
+            _text(item.payload.get("capability_id"))
+            or _text(item.source_key.split(":", 1)[0])
+            or "unknown"
+        )
+        label = _PROBE_LABELS.get(capability_id, "只读诊断查询")
+        gate_id = _PROBE_GATE_IDS.get(capability_id)
+        gate_ids = (gate_id,) if gate_id is not None else ()
+
+        if item.subtype == "cube_query_semantic_match":
+            match_level = _text(item.payload.get("match_level")) or "unknown"
+            safe = item.payload.get("safe_to_request_approval") is True
+            level_text = {"high": "高", "medium": "中", "low": "低"}.get(
+                match_level,
+                match_level,
+            )
+            decision = "可以提交人工审批" if safe else "不进入人工审批"
+            facts.append(
+                Fact(
+                    fact_type=PROBE_SEMANTIC_MATCH_FACT,
+                    statement=f"{label}的小样本与诊断目标匹配程度为{level_text}，{decision}。",
+                    evidence_refs=(item.evidence_id,),
+                    dt=item.scope.dt,
+                    gate_ids=gate_ids,
+                    dataset_ids=item.scope.dataset_ids,
+                    payload={
+                        "capability_id": capability_id,
+                        "match_level": match_level,
+                        "safe_to_request_approval": safe,
+                    },
+                )
+            )
+            continue
+
+        if item.subtype == "cube_query_approval":
+            action = _text(item.payload.get("action")) or "unknown"
+            action_text = {
+                "approve": "批准执行正式只读查询",
+                "reject": "拒绝执行正式只读查询",
+                "regenerate": "要求重新生成查询",
+            }.get(action, action)
+            facts.append(
+                Fact(
+                    fact_type=PROBE_APPROVAL_FACT,
+                    statement=f"人工已{action_text}：{label}。",
+                    evidence_refs=(item.evidence_id,),
+                    dt=item.scope.dt,
+                    gate_ids=gate_ids,
+                    dataset_ids=item.scope.dataset_ids,
+                    payload={
+                        "capability_id": capability_id,
+                        "action": action,
+                        "reason": _text(item.payload.get("reason")),
+                    },
+                )
+            )
+            continue
+
+        if item.subtype not in {"cube_query_sample", "cube_query_result"}:
+            continue
+        if item.subtype == "cube_query_sample" and capability_id in final_capabilities:
+            continue
+
+        rows = item.payload.get("rows")
+        row_list = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        users = _distinct_row_values(row_list, "user_id")
+        sessions = _distinct_row_values(row_list, "session_id")
+        items_count = _distinct_row_values(row_list, "item_id")
+        leave_times = sorted(
+            value for value in _row_values(row_list, "leave_ts") if isinstance(value, str)
+        )
+        scope_text = ""
+        if leave_times:
+            scope_text = (
+                f"，离开时间范围为 {_human_timestamp(leave_times[0])} "
+                f"至 {_human_timestamp(leave_times[-1])}"
+            )
+        suffix = (
+            "；这些离开记录在相同用户、会话和内容下没有找到更早的进入记录"
+            if capability_id == "cube.consume_pairing_orphans" and row_list
+            else ""
+        )
+        facts.append(
+            Fact(
+                fact_type=PROBE_RESULT_FACT,
+                statement=(
+                    f"{label}的只读查询返回 {len(row_list)} 条记录，涉及 "
+                    f"{users} 个用户、{sessions} 个会话、{items_count} 个内容"
+                    f"{scope_text}{suffix}。"
+                ),
+                evidence_refs=(item.evidence_id,),
+                dt=item.scope.dt,
+                gate_ids=gate_ids,
+                dataset_ids=item.scope.dataset_ids,
+                payload={
+                    "capability_id": capability_id,
+                    "result_kind": "sample" if item.subtype == "cube_query_sample" else "final",
+                    "row_count": len(row_list),
+                    "distinct_users": users,
+                    "distinct_sessions": sessions,
+                    "distinct_items": items_count,
+                    "leave_time_min": leave_times[0] if leave_times else None,
+                    "leave_time_max": leave_times[-1] if leave_times else None,
+                    "raw_refs": list(item.raw_refs),
+                },
+            )
+        )
+        if capability_id == "cube.consume_pairing_orphans" and row_list:
+            hour_counts = Counter(_hour_bucket(value) for value in leave_times)
+            session_counts = Counter(
+                value for value in _row_values(row_list, "session_id") if value is not None
+            )
+            user_counts = Counter(
+                value for value in _row_values(row_list, "user_id") if value is not None
+            )
+            busiest_hour, busiest_count = sorted(
+                hour_counts.items(),
+                key=lambda pair: (-pair[1], pair[0]),
+            )[0]
+            repeated_sessions = sum(1 for count in session_counts.values() if count > 1)
+            repeated_users = sum(1 for count in user_counts.values() if count > 1)
+            facts.append(
+                Fact(
+                    fact_type=PROBE_DISTRIBUTION_FACT,
+                    statement=(
+                        f"未配对消费记录分布在 {len(hour_counts)} 个小时；"
+                        f"最集中的时段是 {busiest_hour}，有 {busiest_count} 条。"
+                        f"{len(session_counts)} 个会话中有 {repeated_sessions} 个重复出现；"
+                        f"{len(user_counts)} 个用户中有 {repeated_users} 个重复出现。"
+                    ),
+                    evidence_refs=(item.evidence_id,),
+                    dt=item.scope.dt,
+                    gate_ids=gate_ids,
+                    dataset_ids=item.scope.dataset_ids,
+                    payload={
+                        "capability_id": capability_id,
+                        "hour_counts": dict(sorted(hour_counts.items())),
+                        "hour_count": len(hour_counts),
+                        "busiest_hour": busiest_hour,
+                        "busiest_hour_count": busiest_count,
+                        "session_count": len(session_counts),
+                        "repeated_session_count": repeated_sessions,
+                        "user_count": len(user_counts),
+                        "repeated_user_count": repeated_users,
+                    },
+                )
+            )
+    return tuple(facts)
+
+
+def _row_values(rows: list[dict[str, Any]], field: str) -> tuple[Any, ...]:
+    values: list[Any] = []
+    for row in rows:
+        for key, value in row.items():
+            if key == field or key.endswith(f".{field}"):
+                values.append(value)
+    return tuple(values)
+
+
+def _distinct_row_values(rows: list[dict[str, Any]], field: str) -> int:
+    return len({value for value in _row_values(rows, field) if value is not None})
+
+
+def _human_timestamp(value: str) -> str:
+    return value.replace("T", " ").removesuffix("Z").removesuffix("+00").strip()
+
+
+def _hour_bucket(value: str) -> str:
+    text = _human_timestamp(value)
+    return f"{text[11:13]}:00" if len(text) >= 13 else "unknown"
 
 
 def build_lineage_facts(bundle: EvidenceBundle) -> tuple[Fact, ...]:

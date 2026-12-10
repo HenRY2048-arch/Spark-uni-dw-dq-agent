@@ -63,7 +63,7 @@ class SkillRouter:
         forbidden = _ordered_union(
             evidence for skill in selected for evidence in skill.metadata.forbidden_evidence
         )
-        allowed_probe_ids = _ordered_intersection(
+        allowed_probe_ids = _ordered_nonempty_intersection(
             skill.metadata.allowed_probe_ids for skill in selected
         )
         return SkillSelection(
@@ -123,8 +123,19 @@ def _ordered_union(values: Iterable[_T]) -> tuple[_T, ...]:
     return tuple(dict.fromkeys(values))
 
 
-def _ordered_intersection(groups: Iterable[Iterable[_T]]) -> tuple[_T, ...]:
-    materialized = [tuple(dict.fromkeys(group)) for group in groups]
+def _ordered_nonempty_intersection(groups: Iterable[Iterable[_T]]) -> tuple[_T, ...]:
+    """Intersect Probe permissions without letting empty metadata veto a Probe.
+
+    An empty ``allowed_probe_ids`` means the Skill does not contribute Probe
+    permissions. It is not an explicit prohibition; Skills that need to forbid
+    Probe evidence declare it in ``forbidden_evidence`` instead.
+    """
+
+    materialized: list[tuple[_T, ...]] = []
+    for group in groups:
+        values = tuple(dict.fromkeys(group))
+        if values:
+            materialized.append(values)
     if not materialized:
         return ()
     common = set(materialized[0])

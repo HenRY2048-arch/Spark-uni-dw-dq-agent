@@ -85,15 +85,19 @@ class CubeProbeSampleMatcher:
             },
             "sample_schema": _sample_schema(result),
             "sample_rows_redacted": _redact_rows(result.rows[:8]),
+            "response_contract": _sample_match_response_contract(),
         }
         system = (
             "你是 CRT Cube Probe 样本语义审查器。"
             "只判断样本字段和内容是否足以回答当前 Probe 意图，不判断根因，不新增事实。"
             "身份类字段已脱敏。"
-            "只输出 JSON：match_level(high|medium|low)、matched_aspects、"
+            "只输出一个 JSON 对象，不得输出 Markdown 代码块、前后说明或推理过程。"
+            "顶层字段必须且仅可为：match_level、matched_aspects、"
             "mismatched_aspects、missing_fields、semantic_rationale、"
             "safe_to_request_approval。"
+            "match_level 只能是 high、medium 或 low；后四个数组字段必须是字符串数组。"
             "low 或无法支持当前证据缺口时必须 safe_to_request_approval=false。"
+            "严格遵循 response_contract.example 的对象形状。"
         )
         user = json.dumps(context, ensure_ascii=False, sort_keys=True)
         last_error: Exception | None = None
@@ -103,6 +107,7 @@ class CubeProbeSampleMatcher:
                 system,
                 user + feedback,
                 max_tokens=900,
+                json_mode=True,
             )
             try:
                 payload = extract_json_object(text)
@@ -115,6 +120,30 @@ class CubeProbeSampleMatcher:
         raise CubeProbeGenerationError(
             f"模型在 {self._max_attempts} 次尝试后仍未生成合法语义判断：{last_error}"
         )
+
+
+def _sample_match_response_contract() -> dict[str, Any]:
+    """Return the exact JSON contract expected from the semantic matcher."""
+
+    return {
+        "required_top_level_fields": [
+            "match_level",
+            "matched_aspects",
+            "mismatched_aspects",
+            "missing_fields",
+            "semantic_rationale",
+            "safe_to_request_approval",
+        ],
+        "allowed_match_levels": ["high", "medium", "low"],
+        "example": {
+            "match_level": "high",
+            "matched_aspects": ["orphan event keys", "event timestamp"],
+            "mismatched_aspects": [],
+            "missing_fields": [],
+            "semantic_rationale": "样本字段可以直接支持当前 orphan 配对诊断意图",
+            "safe_to_request_approval": True,
+        },
+    }
 
 
 class CubeProbeQueryGenerator:
@@ -156,6 +185,11 @@ class CubeProbeQueryGenerator:
             ],
             "capability": capability.model_dump(mode="json"),
             "cube_meta": cube_meta,
+            "response_contract": _query_response_contract(
+                capability,
+                cube_meta,
+                case.target_dt.isoformat(),
+            ),
         }
         system = (
             "你是 CRT Cube Probe 查询生成器。"
@@ -163,6 +197,11 @@ class CubeProbeQueryGenerator:
             "只能引用 capability.cube_names 中的 Cube 和 cube_meta 中存在的成员。"
             "必须使用 Case.target_dt 约束目标日期，limit 必须小于等于 capability.max_sample_rows。"
             "facts 是已确认事实，不能改写。"
+            "顶层字段只能是 measures、dimensions、segments、timeDimensions、filters、"
+            "order、limit、offset、timezone。"
+            "禁止输出 cube、sql、query 或其他包装字段；Cube 名称只能作为 member 前缀，"
+            "例如 consume_pairing_orphans.leave_event_id。"
+            "严格遵循 response_contract.valid_example 的对象形状。"
             "只输出一个 CubeQuery JSON 对象。"
         )
         user = json.dumps(context, ensure_ascii=False, sort_keys=True)
@@ -173,6 +212,7 @@ class CubeProbeQueryGenerator:
                 system,
                 user + feedback,
                 max_tokens=1200,
+                json_mode=True,
             )
             try:
                 payload = extract_json_object(text)
@@ -189,6 +229,80 @@ class CubeProbeQueryGenerator:
         raise CubeProbeGenerationError(
             f"模型在 {self._max_attempts} 次尝试后仍未生成合法 Cube Query：{last_error}"
         )
+
+
+def _query_response_contract(
+    capability: CubeProbeCapability,
+    cube_meta: dict[str, Any],
+    target_dt: str,
+) -> dict[str, Any]:
+    """Build an explicit, capability-scoped response contract for the model."""
+
+    cube_name = next(iter(capability.cube_names), "cube_name")
+    dimensions = _cube_section_members(cube_meta, capability.cube_names, "dimensions")
+    measures = _cube_section_members(cube_meta, capability.cube_names, "measures")
+    dt_member = next((member for member in dimensions if member.endswith(".dt")), None)
+    example_dimensions = [member for member in dimensions if member != dt_member][:5]
+    example: dict[str, Any] = {
+        "dimensions": example_dimensions,
+        "limit": min(20, capability.max_sample_rows),
+    }
+    if not example_dimensions and measures:
+        example["measures"] = measures[:1]
+    if dt_member is not None:
+        example["filters"] = [
+            {
+                "member": dt_member,
+                "operator": "equals",
+                "values": [target_dt],
+            }
+        ]
+    return {
+        "allowed_top_level_fields": [
+            "measures",
+            "dimensions",
+            "segments",
+            "timeDimensions",
+            "filters",
+            "order",
+            "limit",
+            "offset",
+            "timezone",
+        ],
+        "forbidden_top_level_fields": ["cube", "sql", "query"],
+        "member_format": f"<cube_name>.<member_name>; available cube names: {sorted(capability.cube_names)}",
+        "primary_cube": cube_name,
+        "valid_example": example,
+    }
+
+
+def _cube_section_members(
+    cube_meta: dict[str, Any],
+    cube_names: tuple[str, ...],
+    section: str,
+) -> list[str]:
+    allowed_cubes = set(cube_names)
+    members: list[str] = []
+    raw_cubes = cube_meta.get("cubes")
+    if not isinstance(raw_cubes, list):
+        return members
+    for cube in raw_cubes:
+        if not isinstance(cube, dict) or cube.get("name") not in allowed_cubes:
+            continue
+        name = cube.get("name")
+        raw_members = cube.get(section)
+        if not isinstance(name, str) or not isinstance(raw_members, list):
+            continue
+        for member in raw_members:
+            if isinstance(member, dict) and isinstance(member.get("name"), str):
+                members.append(_qualified_member(name, member["name"]))
+    return members
+
+
+def _qualified_member(cube_name: str, member_name: str) -> str:
+    """Normalize Cube metadata members that may be qualified or unqualified."""
+
+    return member_name if "." in member_name else f"{cube_name}.{member_name}"
 
 
 def _validate_capability_query(
@@ -252,7 +366,7 @@ def _allowed_members(cube_meta: dict[str, Any], cubes: set[str]) -> set[str]:
                 continue
             for member in members:
                 if isinstance(member, dict) and isinstance(member.get("name"), str):
-                    allowed.add(f"{name}.{member['name']}")
+                    allowed.add(_qualified_member(name, member["name"]))
     return allowed
 
 

@@ -26,6 +26,10 @@ from crt_agent.facts.builders import (
     LINEAGE_PLANNED_FACT,
     LINEAGE_PRODUCER_STATUS_FACT,
     LINEAGE_UNKNOWN_DATASET_FACT,
+    PROBE_APPROVAL_FACT,
+    PROBE_DISTRIBUTION_FACT,
+    PROBE_RESULT_FACT,
+    PROBE_SEMANTIC_MATCH_FACT,
     SEMANTIC_GAP_FACT,
     SPARK_APPLICATION_STATUS_FACT,
     SPARK_JOB_STATUS_FACT,
@@ -35,6 +39,7 @@ from crt_agent.facts.builders import (
     build_gate_facts,
     build_lineage_facts,
     build_missing_evidence,
+    build_probe_facts,
     build_runtime_facts,
 )
 from crt_agent.facts.semantic import MissingGateSemantic, SemanticContextBuildResult
@@ -55,8 +60,12 @@ def test_build_gate_facts_preserves_gate_evidence_without_root_cause_claims():
     assert status_fact.gate_ids == ("IV-1-03",)
     assert status_fact.dataset_ids == ("dwd.consume",)
     assert status_fact.evidence_refs == (finding.evidence_id,)
-    assert "blocked" in status_fact.statement
+    assert "未通过" in status_fact.statement
+    assert "blocked" not in status_fact.statement
+    assert "内容消费配对检查" in status_fact.statement
     assert metric_fact.payload["metric_value"] == 109.0
+    assert "109" in metric_fact.statement
+    assert "未找到可配对记录" in metric_fact.statement
     assert "原因" not in " ".join(fact.statement for fact in facts)
 
 
@@ -167,6 +176,59 @@ def test_build_lineage_facts_covers_plan_observed_status_and_unknown_dataset():
     assert unknown.dataset_ids == ("unknown.dataset",)
 
 
+def test_build_probe_facts_uses_final_result_and_human_language():
+    sample = _probe_item(
+        subtype="cube_query_sample",
+        rows=[_orphan_row("1", "10", "100")],
+        source_suffix="sample",
+    )
+    final = _probe_item(
+        subtype="cube_query_result",
+        rows=[
+            _orphan_row("1", "10", "100"),
+            _orphan_row("2", "20", "200", leave_ts="2026-11-20T11:00:00"),
+        ],
+        source_suffix="final",
+    )
+    semantic = _probe_item(
+        subtype="cube_query_semantic_match",
+        payload={
+            "capability_id": "cube.consume_pairing_orphans",
+            "match_level": "high",
+            "safe_to_request_approval": True,
+        },
+        source_suffix="semantic",
+    )
+    approval = _probe_item(
+        subtype="cube_query_approval",
+        payload={
+            "capability_id": "cube.consume_pairing_orphans",
+            "action": "approve",
+            "reason": "样本满足诊断目标",
+        },
+        source_suffix="approval",
+    )
+
+    facts = build_probe_facts(_bundle(sample, final, semantic, approval))
+
+    assert [fact.fact_type for fact in facts] == [
+        PROBE_APPROVAL_FACT,
+        PROBE_RESULT_FACT,
+        PROBE_DISTRIBUTION_FACT,
+        PROBE_SEMANTIC_MATCH_FACT,
+    ]
+    result = facts[1]
+    assert "返回 2 条记录" in result.statement
+    assert "2 个用户" in result.statement
+    assert "没有找到更早的进入记录" in result.statement
+    assert result.gate_ids == ("IV-1-03",)
+    assert result.evidence_refs == (final.evidence_id,)
+    assert sample.evidence_id not in result.evidence_refs
+    distribution = facts[2]
+    assert "分布在 2 个小时" in distribution.statement
+    assert distribution.payload["hour_count"] == 2
+
+
 def test_build_fact_conflicts_detects_inconsistent_gate_conclusions():
     first = _gate_finding()
     second = _gate_finding(
@@ -230,6 +292,51 @@ def _gate_run() -> EvidenceItem:
         },
         scope=EvidenceScope(case_id="case-1", dt="2026-11-20"),
     )
+
+
+def _probe_item(
+    *,
+    subtype: str,
+    source_suffix: str,
+    rows: list[dict[str, object]] | None = None,
+    payload: dict[str, object] | None = None,
+) -> EvidenceItem:
+    body = {
+        "capability_id": "cube.consume_pairing_orphans",
+        "row_count": len(rows or []),
+        **(payload or {}),
+    }
+    if rows is not None:
+        body["rows"] = rows
+    return EvidenceItem.build(
+        evidence_type=EvidenceType.PROBE,
+        subtype=subtype,
+        authority=EvidenceAuthority.PROBE_RAW,
+        source_system="cube-duckdb",
+        source_key=f"probe:consume:{subtype}:{source_suffix}",
+        summary=subtype,
+        payload=body,
+        scope=EvidenceScope(
+            case_id="case-1",
+            dt="2026-11-20",
+            dataset_ids=("consume_pairing_orphans",),
+        ),
+    )
+
+
+def _orphan_row(
+    user: str,
+    session: str,
+    item: str,
+    *,
+    leave_ts: str = "2026-11-20T10:00:00",
+) -> dict[str, object]:
+    return {
+        "consume_pairing_orphans.user_id": user,
+        "consume_pairing_orphans.session_id": session,
+        "consume_pairing_orphans.item_id": item,
+        "consume_pairing_orphans.leave_ts": leave_ts,
+    }
 
 
 def _gate_finding(

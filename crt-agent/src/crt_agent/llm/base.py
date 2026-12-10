@@ -5,6 +5,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 
+class LLMOutputTruncatedError(RuntimeError):
+    """The provider stopped generation because the output token budget was exhausted."""
+
+
 class LLMAdapter(ABC):
     """给系统提示和用户输入，返回模型文本与 token 数。"""
 
@@ -19,5 +23,7 @@ class LLMAdapter(ABC):
         system: str,
         user: str,
         max_tokens: int = 1024,
+        *,
+        json_mode: bool = False,
     ) -> tuple[str, int, int]:
         """返回模型文本、输入 token 数和输出 token 数。"""

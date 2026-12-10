@@ -24,6 +24,7 @@ def test_skill_router_selects_generic_and_specific_gate_skills() -> None:
         "diagnose-consume-pairing",
         "diagnose-gate-finding",
     )
+    assert selection.allowed_probe_ids == ("cube.consume_pairing_orphans",)
     assert "diagnose-heat-reconciliation" not in selection.selected_skill_ids
     assert "diagnose-spark-job-failure" not in selection.selected_skill_ids
 

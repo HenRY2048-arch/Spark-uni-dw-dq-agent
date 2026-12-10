@@ -64,11 +64,18 @@ class RetryingLLMAdapter(LLMAdapter):
         system: str,
         user: str,
         max_tokens: int = 1024,
+        *,
+        json_mode: bool = False,
     ) -> tuple[str, int, int]:
         last_error: BaseException | None = None
         for attempt in range(1, self._max_attempts + 1):
             try:
-                return await self._inner.complete(system, user, max_tokens)
+                return await self._inner.complete(
+                    system,
+                    user,
+                    max_tokens,
+                    json_mode=json_mode,
+                )
             except Exception as exc:
                 if not is_retriable(exc):
                     raise

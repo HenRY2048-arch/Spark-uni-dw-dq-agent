@@ -111,6 +111,12 @@ async def test_cube_probe_sample_approval_and_final_result_merge(monkeypatch: An
     assert result.probes.cube.sample_match == "high"
     assert result.probes.cube.final_raw_ref
     assert len(collector.appended) == 2
+    semantic_match = next(
+        item
+        for item in store.current.items_of_type(EvidenceType.PROBE)
+        if item.subtype == "cube_query_semantic_match"
+    )
+    assert semantic_match.payload["capability_id"] == capability.capability_id
     assert any(
         item.subtype == "cube_query_result"
         for item in store.current.items_of_type(EvidenceType.PROBE)

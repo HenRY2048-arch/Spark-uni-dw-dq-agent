@@ -22,6 +22,8 @@ class FakeLLM:
     def __init__(self, responses: list[str]) -> None:
         self.responses = responses
         self.calls = 0
+        self.user_prompts: list[str] = []
+        self.json_modes: list[bool] = []
 
     @property
     def model(self) -> str:
@@ -32,9 +34,13 @@ class FakeLLM:
         system: str,
         user: str,
         max_tokens: int = 1024,
+        *,
+        json_mode: bool = False,
     ) -> tuple[str, int, int]:
         response = self.responses[self.calls]
         self.calls += 1
+        self.user_prompts.append(user)
+        self.json_modes.append(json_mode)
         return response, len(system) + len(user), len(response)
 
 
@@ -65,6 +71,13 @@ async def test_claim_generator_returns_structured_claims() -> None:
     assert result.claims[0].kind == "hypothesis"
     assert result.claims[0].evidence_refs == ("ev-gate",)
     assert result.recommendations == ()
+    context = json.loads(llm.user_prompts[0])
+    contract = context["response_contract"]
+    assert contract["top_level_fields"] == ["claims", "recommendations"]
+    assert contract["allowed_claim_kinds"] == ["hypothesis", "assessment"]
+    assert contract["example"]["claims"][0]["kind"] == "hypothesis"
+    assert llm.json_modes == [True]
+    assert context["glossary"]["未配对消费记录"].startswith("用户离开内容时")
 
 
 async def test_claim_generator_retries_invalid_json_once() -> None:

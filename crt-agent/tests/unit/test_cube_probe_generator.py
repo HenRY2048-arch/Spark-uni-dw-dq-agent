@@ -19,6 +19,7 @@ class FakeLLM:
         self.responses = responses
         self.calls = 0
         self.user_prompts: list[str] = []
+        self.json_modes: list[bool] = []
 
     @property
     def model(self) -> str:
@@ -29,10 +30,13 @@ class FakeLLM:
         system: str,
         user: str,
         max_tokens: int = 1024,
+        *,
+        json_mode: bool = False,
     ) -> tuple[str, int, int]:
         response = self.responses[self.calls]
         self.calls += 1
         self.user_prompts.append(user)
+        self.json_modes.append(json_mode)
         return response, len(system) + len(user), len(response)
 
 
@@ -55,10 +59,19 @@ async def test_cube_probe_generator_returns_capability_query() -> None:
         }
     )
 
-    query = await _generate(FakeLLM([response]))
+    llm = FakeLLM([response])
+    query = await _generate(llm)
 
     assert query.limit == 10
     assert query.filters[0].member.endswith(".dt")
+    context = json.loads(llm.user_prompts[0])
+    contract = context["response_contract"]
+    assert contract["primary_cube"] == "consume_pairing_orphans"
+    assert "cube" in contract["forbidden_top_level_fields"]
+    assert contract["valid_example"]["filters"][0]["member"] == "consume_pairing_orphans.dt"
+    assert contract["valid_example"]["filters"][0]["values"] == ["2026-12-09"]
+    assert contract["valid_example"]["dimensions"]
+    assert llm.json_modes == [True]
 
 
 async def test_cube_probe_generator_rejects_out_of_capability_member() -> None:
@@ -113,6 +126,11 @@ async def test_cube_sample_matcher_returns_structured_semantic_assessment() -> N
     assert result.safe_to_request_approval
     assert "redacted:" in llm.user_prompts[0]
     assert "leave-1" not in llm.user_prompts[0]
+    context = json.loads(llm.user_prompts[0])
+    contract = context["response_contract"]
+    assert contract["allowed_match_levels"] == ["high", "medium", "low"]
+    assert contract["example"]["safe_to_request_approval"] is True
+    assert "match_level" in contract["required_top_level_fields"]
 
 
 async def test_cube_sample_matcher_rejects_low_match_that_requests_approval() -> None:
@@ -162,12 +180,12 @@ async def _generate(llm: FakeLLM):
             "cubes": [
                 {
                     "name": "consume_pairing_orphans",
-                    "measures": [{"name": "orphan_leave_count"}],
+                    "measures": [{"name": "consume_pairing_orphans.orphan_leave_count"}],
                     "dimensions": [
-                        {"name": "leave_event_id"},
-                        {"name": "session_id"},
-                        {"name": "item_id"},
-                        {"name": "dt"},
+                        {"name": "consume_pairing_orphans.leave_event_id"},
+                        {"name": "consume_pairing_orphans.session_id"},
+                        {"name": "consume_pairing_orphans.item_id"},
+                        {"name": "consume_pairing_orphans.dt"},
                     ],
                     "segments": [],
                 },
