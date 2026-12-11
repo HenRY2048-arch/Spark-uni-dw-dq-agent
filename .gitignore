@@ -138,6 +138,7 @@ infra/seaweedfs/s3.json
 # ---- Documentation ----
 *.md
 !/README.md
+!/crt-agent-adapter/README.md
 *.markdown
 *.rst
 *.adoc

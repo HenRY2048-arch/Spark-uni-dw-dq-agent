@@ -1,0 +1,56 @@
+schema_version: crt-agent-adapter-profile-v1
+profile_id: template-jdbc
+domain: replace-with-your-domain
+
+warehouse:
+  kind: jdbc
+  spark:
+    master: "local[2]"
+    app_name: crt-agent-adapter-jdbc
+  options:
+    url: "${EXAMPLE_JDBC_URL}"
+    user: "${EXAMPLE_JDBC_USER}"
+    password: "${EXAMPLE_JDBC_PASSWORD}"
+    driver: org.postgresql.Driver
+
+datasets:
+  - dataset_id: ext.orders
+    layer: dwd
+    format: jdbc
+    locator: orders
+    options:
+      dbtable: public.orders
+      partitionColumn: id
+      lowerBound: "1"
+      upperBound: "1000000"
+      numPartitions: "16"
+      fetchsize: "1000"
+    partition_columns:
+      - dt
+    event_time_column: event_ts
+  - dataset_id: ext.payments
+    layer: dwd
+    format: jdbc
+    locator: payments
+    options:
+      dbtable: public.payments
+      partitionColumn: id
+      lowerBound: "1"
+      upperBound: "1000000"
+      numPartitions: "16"
+      fetchsize: "1000"
+    partition_columns:
+      - dt
+    event_time_column: event_ts
+
+semantic_catalog_path: ../example_spark_lakehouse/semantics/catalog.yaml
+metrics_path: ../example_spark_lakehouse/metrics/metrics.yaml
+
+gate_results:
+  kind: local_json
+  path_template: ../example_spark_lakehouse/gate_results/{gate_run_id}.json
+
+agent:
+  skills_dir: ../example_spark_lakehouse/skills
+  generated_dir: .generated
+

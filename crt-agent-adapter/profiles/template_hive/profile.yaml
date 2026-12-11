@@ -1,0 +1,45 @@
+schema_version: crt-agent-adapter-profile-v1
+profile_id: template-hive
+domain: replace-with-your-domain
+
+warehouse:
+  kind: hive
+  spark:
+    master: "yarn"
+    app_name: crt-agent-adapter-hive
+  options:
+    spark.sql.catalogImplementation: hive
+
+datasets:
+  - dataset_id: ext.orders
+    layer: dwd
+    aliases:
+      - dwd_orders
+    format: hive
+    catalog: hive_prod
+    locator: analytics.dwd_orders
+    partition_columns:
+      - dt
+    event_time_column: event_ts
+  - dataset_id: ext.payments
+    layer: dwd
+    aliases:
+      - dwd_payments
+    format: hive
+    catalog: hive_prod
+    locator: analytics.dwd_payments
+    partition_columns:
+      - dt
+    event_time_column: event_ts
+
+semantic_catalog_path: ../example_spark_lakehouse/semantics/catalog.yaml
+metrics_path: ../example_spark_lakehouse/metrics/metrics.yaml
+
+gate_results:
+  kind: spark_text_json
+  path_template: ../example_spark_lakehouse/gate_results/{gate_run_id}.json
+
+agent:
+  skills_dir: ../example_spark_lakehouse/skills
+  generated_dir: .generated
+

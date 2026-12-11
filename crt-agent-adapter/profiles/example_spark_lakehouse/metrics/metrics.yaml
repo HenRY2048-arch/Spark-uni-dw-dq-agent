@@ -1,0 +1,19 @@
+metrics:
+  - metric_id: ext:example-spark-lakehouse:order_conversion_rate
+    version: "1"
+    name: 订单转化率
+    definition: 支付成功订单数除以创建订单数。
+    numerator: captured_order_count
+    denominator: created_order_count
+    grain: dt
+    dims: channel,region
+    tier: 2
+    source_fields: ext.orders,ext.payments
+    recomputable: true
+    truth_source: —
+    nature: 业务
+    limitations: 仅统计目标事件日。
+    query_table: ext.orders
+    query_mode: compute_on_demand
+    read_only: true
+

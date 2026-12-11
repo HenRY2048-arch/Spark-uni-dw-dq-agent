@@ -1,0 +1,49 @@
+schema_version: crt-agent-adapter-profile-v1
+profile_id: example-spark-lakehouse
+domain: external-order-analytics
+
+warehouse:
+  kind: spark_lakehouse
+  spark:
+    master: "local[*]"
+    app_name: crt-agent-adapter-example
+    config:
+      spark.sql.session.timeZone: Asia/Shanghai
+  options:
+    fs.s3a.path.style.access: "true"
+    fs.s3a.connection.ssl.enabled: "false"
+
+datasets:
+  - dataset_id: ext.orders
+    layer: dwd
+    aliases:
+      - dwd_orders
+    format: delta
+    locator: s3a://example-lake/dwd/orders
+    partition_columns:
+      - dt
+    event_time_column: event_ts
+  - dataset_id: ext.payments
+    layer: dwd
+    aliases:
+      - dwd_payments
+    format: delta
+    locator: s3a://example-lake/dwd/payments
+    partition_columns:
+      - dt
+    event_time_column: event_ts
+
+semantic_catalog_path: semantics/catalog.yaml
+metrics_path: metrics/metrics.yaml
+
+gate_results:
+  kind: local_json
+  path_template: gate_results/{gate_run_id}.json
+
+lineage:
+  planned_path: .generated/planned_lineage.json
+
+agent:
+  skills_dir: skills
+  generated_dir: .generated
+

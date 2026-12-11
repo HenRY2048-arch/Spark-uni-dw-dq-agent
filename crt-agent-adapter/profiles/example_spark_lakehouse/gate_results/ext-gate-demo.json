@@ -1,0 +1,27 @@
+{
+  "run_id": "ext-gate-demo",
+  "generated_at": "2026-12-11T10:00:00+08:00",
+  "policy_version": "external-gate-v1",
+  "contract_hash": "example-contract-hash",
+  "input_fingerprint": "example-input-fingerprint",
+  "overall": "blocked",
+  "gates": [
+    {
+      "id": "EXT-PAY-001",
+      "class": "IV",
+      "level": 1,
+      "table": "ext.payments",
+      "status": "blocked",
+      "metric_value": 7.0,
+      "threshold": "orphan_payment_count = 0",
+      "action": "G0",
+      "approval": "safe_auto",
+      "detail": "orphan_payment_count=7"
+    }
+  ],
+  "limitations": [
+    "EXT-PAY-001: orphan_payment_count=7"
+  ],
+  "approvals_required": []
+}
+
