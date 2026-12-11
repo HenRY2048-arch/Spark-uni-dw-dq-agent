@@ -13,7 +13,7 @@
 
 Adapter 会把这些内容整理成 CRT Agent 能理解的证据，然后调用原有 CRT Agent 完成诊断。
 
-## 1. 这套东西解决什么问题
+## 1. 解决什么问题
 
 CRT Agent 原本服务于一个以社媒用户行为为业务底座的数仓。它不是一个能自动理解任意数据库的通用机器人。
 
@@ -44,7 +44,7 @@ Adapter 不会：
 
 你的数据仓库仍然是事实来源。Adapter 只负责读取和翻译。
 
-## 2. 先理解三个边界
+## 2. 三个边界
 
 ### 2.1 CRT Agent 是固定的
 
@@ -103,7 +103,7 @@ Adapter 的目标是让不同仓库共用同一条执行模型：
 - Python 3.11；
 - `uv`；
 - 一个可用的 Spark 3.5 环境；
-- 你自己的数仓或测试数据；
+- 本地数仓或测试数据；
 - 如果希望保存 CRT Agent 运行状态，还需要 PostgreSQL 和 SeaweedFS/S3。
 
 只做 Profile 校验时，不需要连接 PostgreSQL、SeaweedFS 或 Spark。
