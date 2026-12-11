@@ -1,4 +1,4 @@
-# CRT｜Community Real Time
+# CRT｜CRT Spark Streaming-Batch Unified Data Warehouse Data Quality Gate Diagnosis Agent
 
 **一个面向社媒用户行为的批流一体数仓，以及建立在数据信任链上的只读诊断 Agent。**
 
