@@ -28,6 +28,7 @@ object OdsWriter {
         println(s"[ODS] events batch=$batchId rows=${parsed.count()}")
         System.out.flush()
       }
+      .trigger(org.apache.spark.sql.streaming.Trigger.ProcessingTime("5 seconds"))
       .option("checkpointLocation", Lake.checkpoint("stream/ods_events"))
       .queryName("ods_events")
       .start()
@@ -40,6 +41,7 @@ object OdsWriter {
         println(s"[ODS] truth batch=$batchId rows=${parsed.count()}")
         System.out.flush()
       }
+      .trigger(org.apache.spark.sql.streaming.Trigger.ProcessingTime("5 seconds"))
       .option("checkpointLocation", Lake.checkpoint("stream/ods_truth"))
       .queryName("ods_truth")
       .start()

@@ -27,6 +27,7 @@ object Tier0 {
       .load(Lake.odsEvents)
       .writeStream
       .foreachBatch { (batch: DataFrame, batchId: Long) => process(spark, batch, batchId) }
+      .trigger(org.apache.spark.sql.streaming.Trigger.ProcessingTime("5 seconds"))
       .option("checkpointLocation", Lake.checkpoint("stream/tier0"))
       .queryName("tier0")
       .start()
