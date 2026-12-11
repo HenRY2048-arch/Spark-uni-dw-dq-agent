@@ -1,8 +1,10 @@
 # CRT｜CRT Spark Streaming-Batch Unified Data Warehouse Data Quality Gate Diagnosis Agent
 
-**一个面向社媒用户行为的批流一体数仓，以及建立在数据信任链上的只读诊断 Agent。**
+**一个面向社媒用户行为的批流一体数仓，以及建立在数据信任链上并提供外部数仓适配层的只读诊断 Agent。**
 
 Generator 模拟真实业务因果，Kafka 承载用户行为，Delta 提供批侧最终事实，Gate v2 判断数据能否被信任，CRT Agent 负责解释失败、整理缺证并在受控条件下补查证据。
+
+**如果需要进行外部适配，详情说明请阅读 `crt-agent-adapter/README.md`。**
 
 ![Java](https://img.shields.io/badge/Java-11-orange?logo=openjdk&logoColor=white)
 ![Scala](https://img.shields.io/badge/Scala-2.12.18-red?logo=scala&logoColor=white)
