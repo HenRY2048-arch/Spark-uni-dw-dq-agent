@@ -170,7 +170,14 @@ delete_misplaced_generator_manifests() {
   echo "DELETED misplaced generator manifests matching ${EXP_ID}-*.json"
 }
 
-docker rm -f "crt-$EXP_ID-stream" "crt-$EXP_ID-generator" >/dev/null 2>&1 || true
+mapfile -t EXP_STREAM_CONTAINERS < <(
+  docker ps -a --format '{{.Names}}' \
+    | awk -v legacy="crt-$EXP_ID-stream" \
+        '$0 == legacy || index($0, legacy "-") == 1'
+)
+docker rm -f \
+  "${EXP_STREAM_CONTAINERS[@]}" \
+  "crt-$EXP_ID-generator" >/dev/null 2>&1 || true
 delete_topics
 delete_lake_prefix
 delete_event_logs

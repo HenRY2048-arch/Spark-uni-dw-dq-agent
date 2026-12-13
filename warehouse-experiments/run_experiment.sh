@@ -26,23 +26,47 @@ Options:
   --target-event-days N       Explicit event-day stop; default disables this limit.
   --max-events N              Explicit event-count stop; default disables this limit.
   --lineage on|off            OpenLineage enabled (default: on).
+  --stream-topology MODE      combined | split | ods | tier0 (default: combined).
+                              split runs ODS and Tier0 as separate Spark applications.
+  --ods-trigger VALUE         default | N | Ns (default: 5s).
+  --tier0-trigger VALUE       default | N | Ns (default: 5s).
+  --load-mode MODE            concurrent | preload (default: concurrent).
+                              preload fills Kafka before starting stream apps.
+  --generator-conf KEY=VALUE  Extra Generator config; repeatable.
+                              Examples: mock.load.tier=ramp,
+                              mock.eps.ramp.start=100.
+  --generator-target-messages-per-second N
+                              Closed-loop events+truth generation target.
+  --generator-target-ramp-minutes N
+                              Linear ramp time for the message-rate target.
+  --warehouse-conf KEY=VALUE  Extra warehouse Config property; repeatable.
+                              Example: kafka.max.offsets.per.trigger=100000.
   --master MASTER             Spark master (default: local[2]).
   --driver-memory MEM         Spark driver memory (default: 2g).
+  --executor-instances N      Fixed number of executors when supported.
+  --executor-cores N          Fixed cores per executor when supported.
+  --executor-memory MEM       Fixed executor memory when supported.
+  --cores-max N               Fixed maximum application cores when supported.
+  --dynamic-allocation MODE   on | off (default: off).
+  --aqe MODE                  on | off (default: on).
+  --aqe-coalesce MODE         on | off (default: on).
   --shuffle-partitions N      spark.sql.shuffle.partitions (default: 8).
   --conf KEY=VALUE            Extra spark-submit config; repeatable.
   --reuse-ods-from EXP_ID     Reuse ODS events/truth from a previous experiment.
-                              Skips Stream, Generator, and new Kafka topics.
+                              Skips Generator and new Kafka topics; tier0 topology
+                              can replay the copied ODS.
   --reuse-lake-root URI       Reuse ods/events and ods/groundtruth from a lake root,
                               for example s3a://crt-lake. Mutually exclusive with
                               --reuse-ods-from.
-  --drain-timeout-seconds N   Maximum wait for Kafka lag to reach zero (default: 300).
-  --drain-quiet-seconds N     Required zero-lag period before stopping stream (default: 30).
-  --lag-sample-seconds N      Kafka lag sampling interval (default: 5).
+  --drain-timeout-seconds N   Maximum wait for pipeline lag to reach zero (default: 300).
+  --drain-quiet-seconds N     Required zero-lag period before stopping streams (default: 30).
+  --lag-sample-seconds N      Pipeline lag sampling interval (default: 5).
   --drain-seconds N           Legacy alias for --drain-quiet-seconds.
   --kafka-partitions N        New experiment topic partition count (default: 3).
   --build                     Rebuild warehouse jar and generator image.
   --skip-bootstrap            Do not call bootstrap_runtime.sh.
-  --keep-containers           Do not remove the experiment stream container on exit.
+  --keep-containers           Do not remove experiment stream containers on exit.
+  --skip-downstream           Skip BatchApp, VerifyApp, and GateApp after streaming.
   --help                      Show this help.
 
 This script never invokes crt-agent and never reads/writes CRT Agent tables.
@@ -62,8 +86,19 @@ DURATION_SECONDS="${DURATION_SECONDS:-}"
 TARGET_EVENT_DAYS="${TARGET_EVENT_DAYS:-}"
 MAX_EVENTS="${MAX_EVENTS:-}"
 LINEAGE_ENABLED="${LINEAGE_ENABLED:-true}"
+STREAM_TOPOLOGY="${STREAM_TOPOLOGY:-combined}"
+ODS_TRIGGER="${ODS_TRIGGER:-5s}"
+TIER0_TRIGGER="${TIER0_TRIGGER:-5s}"
+LOAD_MODE="${LOAD_MODE:-concurrent}"
 SPARK_MASTER="${SPARK_MASTER:-local[2]}"
 DRIVER_MEMORY="${DRIVER_MEMORY:-2g}"
+EXECUTOR_INSTANCES="${EXECUTOR_INSTANCES:-}"
+EXECUTOR_CORES="${EXECUTOR_CORES:-}"
+EXECUTOR_MEMORY="${EXECUTOR_MEMORY:-}"
+CORES_MAX="${CORES_MAX:-}"
+DYNAMIC_ALLOCATION_ENABLED="${DYNAMIC_ALLOCATION_ENABLED:-false}"
+AQE_ENABLED="${AQE_ENABLED:-true}"
+AQE_COALESCE_ENABLED="${AQE_COALESCE_ENABLED:-true}"
 SHUFFLE_PARTITIONS="${SHUFFLE_PARTITIONS:-8}"
 DRAIN_TIMEOUT_SECONDS="${DRAIN_TIMEOUT_SECONDS:-300}"
 DRAIN_QUIET_SECONDS="${DRAIN_QUIET_SECONDS:-30}"
@@ -72,7 +107,12 @@ KAFKA_PARTITIONS="${KAFKA_PARTITIONS:-3}"
 DO_BUILD=false
 SKIP_BOOTSTRAP=false
 KEEP_CONTAINERS=false
+SKIP_DOWNSTREAM=false
 EXTRA_CONFS=()
+GENERATOR_CONFS=()
+WAREHOUSE_CONFS=()
+GEN_TARGET_MESSAGES_PER_SECOND="${GEN_TARGET_MESSAGES_PER_SECOND:-}"
+GEN_TARGET_RAMP_MINUTES="${GEN_TARGET_RAMP_MINUTES:-}"
 REUSE_ODS_FROM="${REUSE_ODS_FROM:-}"
 REUSE_LAKE_ROOT="${REUSE_LAKE_ROOT:-}"
 TARGET_EVENT_DAYS_EXPLICIT=false
@@ -103,8 +143,50 @@ while [[ $# -gt 0 ]]; do
       esac
       shift 2
       ;;
+    --stream-topology) STREAM_TOPOLOGY="${2:?}"; shift 2 ;;
+    --ods-trigger) ODS_TRIGGER="${2:?}"; shift 2 ;;
+    --tier0-trigger) TIER0_TRIGGER="${2:?}"; shift 2 ;;
+    --load-mode) LOAD_MODE="${2:?}"; shift 2 ;;
+    --generator-conf) GENERATOR_CONFS+=("${2:?}"); shift 2 ;;
+    --generator-target-messages-per-second)
+      GEN_TARGET_MESSAGES_PER_SECOND="${2:?}"
+      shift 2
+      ;;
+    --generator-target-ramp-minutes)
+      GEN_TARGET_RAMP_MINUTES="${2:?}"
+      shift 2
+      ;;
+    --warehouse-conf) WAREHOUSE_CONFS+=("${2:?}"); shift 2 ;;
     --master) SPARK_MASTER="${2:?}"; shift 2 ;;
     --driver-memory) DRIVER_MEMORY="${2:?}"; shift 2 ;;
+    --executor-instances) EXECUTOR_INSTANCES="${2:?}"; shift 2 ;;
+    --executor-cores) EXECUTOR_CORES="${2:?}"; shift 2 ;;
+    --executor-memory) EXECUTOR_MEMORY="${2:?}"; shift 2 ;;
+    --cores-max) CORES_MAX="${2:?}"; shift 2 ;;
+    --dynamic-allocation)
+      case "${2:?}" in
+        on|true) DYNAMIC_ALLOCATION_ENABLED=true ;;
+        off|false) DYNAMIC_ALLOCATION_ENABLED=false ;;
+        *) fail "--dynamic-allocation must be on or off" ;;
+      esac
+      shift 2
+      ;;
+    --aqe)
+      case "${2:?}" in
+        on|true) AQE_ENABLED=true ;;
+        off|false) AQE_ENABLED=false ;;
+        *) fail "--aqe must be on or off" ;;
+      esac
+      shift 2
+      ;;
+    --aqe-coalesce)
+      case "${2:?}" in
+        on|true) AQE_COALESCE_ENABLED=true ;;
+        off|false) AQE_COALESCE_ENABLED=false ;;
+        *) fail "--aqe-coalesce must be on or off" ;;
+      esac
+      shift 2
+      ;;
     --shuffle-partitions) SHUFFLE_PARTITIONS="${2:?}"; shift 2 ;;
     --conf) EXTRA_CONFS+=("${2:?}"); shift 2 ;;
     --reuse-ods-from) REUSE_ODS_FROM="${2:?}"; shift 2 ;;
@@ -116,12 +198,21 @@ while [[ $# -gt 0 ]]; do
     --build) DO_BUILD=true; shift ;;
     --skip-bootstrap) SKIP_BOOTSTRAP=true; shift ;;
     --keep-containers) KEEP_CONTAINERS=true; shift ;;
+    --skip-downstream) SKIP_DOWNSTREAM=true; shift ;;
     --help|-h) usage; exit 0 ;;
     *) fail "Unknown argument: $1" ;;
   esac
 done
 
 [[ -n "$NAME" ]] || fail "--name is required"
+case "$STREAM_TOPOLOGY" in
+  combined|split|ods|tier0) ;;
+  *) fail "--stream-topology must be combined, split, ods, or tier0" ;;
+esac
+case "$LOAD_MODE" in
+  concurrent|preload) ;;
+  *) fail "--load-mode must be concurrent or preload" ;;
+esac
 [[ "$TARGET_DT" == "auto" || "$TARGET_DT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
   || fail "--dt must be YYYY-MM-DD or auto"
 [[ -f "$ROOT/RealTime/config/$PROFILE.properties" ]] || fail "Generator profile not found: $PROFILE"
@@ -140,6 +231,64 @@ fi
   || fail "--drain-quiet-seconds must be a positive integer"
 [[ "$LAG_SAMPLE_SECONDS" =~ ^[1-9][0-9]*$ ]] \
   || fail "--lag-sample-seconds must be a positive integer"
+for pair in \
+  "executor-instances:$EXECUTOR_INSTANCES" \
+  "executor-cores:$EXECUTOR_CORES" \
+  "cores-max:$CORES_MAX"; do
+  name="${pair%%:*}"
+  value="${pair#*:}"
+  [[ -z "$value" || "$value" =~ ^[1-9][0-9]*$ ]] \
+    || fail "--$name must be a positive integer"
+done
+
+normalize_trigger_seconds() {
+  local value="${1,,}"
+  case "$value" in
+    default|off|none|0) echo 0 ;;
+    *)
+      [[ "$value" =~ ^([1-9][0-9]*)s?$ ]] \
+        || fail "trigger must be default, an integer, or a value such as 5s: $1"
+      echo "${BASH_REMATCH[1]}"
+      ;;
+  esac
+}
+ODS_TRIGGER_SECONDS="$(normalize_trigger_seconds "$ODS_TRIGGER")"
+TIER0_TRIGGER_SECONDS="$(normalize_trigger_seconds "$TIER0_TRIGGER")"
+for conf in "${GENERATOR_CONFS[@]}"; do
+  [[ "$conf" == *=* ]] \
+    || fail "--generator-conf must use KEY=VALUE: $conf"
+done
+for conf in "${WAREHOUSE_CONFS[@]}"; do
+  [[ "$conf" == *=* ]] \
+    || fail "--warehouse-conf must use KEY=VALUE: $conf"
+done
+[[ -z "$GEN_TARGET_MESSAGES_PER_SECOND" || "$GEN_TARGET_MESSAGES_PER_SECOND" =~ ^[1-9][0-9]*$ ]] \
+  || fail "--generator-target-messages-per-second must be a positive integer"
+[[ -z "$GEN_TARGET_RAMP_MINUTES" || "$GEN_TARGET_RAMP_MINUTES" =~ ^[0-9]+$ ]] \
+  || fail "--generator-target-ramp-minutes must be a non-negative integer"
+if [[ -n "$GEN_TARGET_MESSAGES_PER_SECOND" ]]; then
+  GENERATOR_CONFS+=(
+    "mock.load.target.generated.messages.per.second=$GEN_TARGET_MESSAGES_PER_SECOND"
+  )
+fi
+if [[ -n "$GEN_TARGET_RAMP_MINUTES" ]]; then
+  GENERATOR_CONFS+=("mock.load.target.ramp.minutes=$GEN_TARGET_RAMP_MINUTES")
+fi
+REUSE_INPUT=false
+if [[ -n "$REUSE_ODS_FROM" || -n "$REUSE_LAKE_ROOT" ]]; then
+  REUSE_INPUT=true
+fi
+if [[ "$STREAM_TOPOLOGY" == "tier0" && "$REUSE_INPUT" != "true" ]]; then
+  fail "--stream-topology tier0 requires --reuse-ods-from or --reuse-lake-root"
+fi
+if [[ "$STREAM_TOPOLOGY" == "tier0" && "$LOAD_MODE" == "preload" ]]; then
+  fail "--stream-topology tier0 cannot use --load-mode preload"
+fi
+if [[ "$STREAM_TOPOLOGY" == "tier0" ]]; then
+  TIER0_STARTING_VERSION="${TIER0_STARTING_VERSION:-0}"
+else
+  TIER0_STARTING_VERSION="${TIER0_STARTING_VERSION:-}"
+fi
 if [[ "$TARGET_EVENT_DAYS_EXPLICIT" != "true" ]]; then
   TARGET_EVENT_DAYS="0"
 fi
@@ -184,8 +333,48 @@ if [[ "$REUSE_INPUT" == "true" ]]; then
   EVENTS_TOPIC=""
   TRUTH_TOPIC=""
 fi
-STREAM_CONTAINER="crt-$EXP_ID-stream"
 GENERATOR_CONTAINER="crt-$EXP_ID-generator"
+declare -A STREAM_CONTAINER_BY_ROLE=()
+declare -A STREAM_LOG_BY_ROLE=()
+declare -A STREAM_LOG_PID_BY_ROLE=()
+declare -A STREAM_LOG_CAPTURED_BY_ROLE=()
+STREAM_ROLES=()
+ODS_STREAM_LOG=""
+TIER0_STREAM_LOG=""
+case "$STREAM_TOPOLOGY" in
+  combined)
+    STREAM_ROLES=(combined)
+    STREAM_CONTAINER_BY_ROLE[combined]="crt-$EXP_ID-stream"
+    STREAM_LOG_BY_ROLE[combined]="$LOG_DIR/stream.log"
+    ODS_STREAM_LOG="$LOG_DIR/stream.log"
+    TIER0_STREAM_LOG="$LOG_DIR/stream.log"
+    ;;
+  split)
+    STREAM_ROLES=(ods tier0)
+    STREAM_CONTAINER_BY_ROLE[ods]="crt-$EXP_ID-stream-ods"
+    STREAM_CONTAINER_BY_ROLE[tier0]="crt-$EXP_ID-stream-tier0"
+    STREAM_LOG_BY_ROLE[ods]="$LOG_DIR/stream-ods.log"
+    STREAM_LOG_BY_ROLE[tier0]="$LOG_DIR/stream-tier0.log"
+    ODS_STREAM_LOG="$LOG_DIR/stream-ods.log"
+    TIER0_STREAM_LOG="$LOG_DIR/stream-tier0.log"
+    ;;
+  ods)
+    STREAM_ROLES=(ods)
+    STREAM_CONTAINER_BY_ROLE[ods]="crt-$EXP_ID-stream-ods"
+    STREAM_LOG_BY_ROLE[ods]="$LOG_DIR/stream-ods.log"
+    ODS_STREAM_LOG="$LOG_DIR/stream-ods.log"
+    ;;
+  tier0)
+    STREAM_ROLES=(tier0)
+    STREAM_CONTAINER_BY_ROLE[tier0]="crt-$EXP_ID-stream-tier0"
+    STREAM_LOG_BY_ROLE[tier0]="$LOG_DIR/stream-tier0.log"
+    TIER0_STREAM_LOG="$LOG_DIR/stream-tier0.log"
+    ;;
+esac
+for role in "${STREAM_ROLES[@]}"; do
+  STREAM_LOG_PID_BY_ROLE[$role]=""
+  STREAM_LOG_CAPTURED_BY_ROLE[$role]=false
+done
 START_EPOCH="$(date +%s)"
 PIPELINE_RUN_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
 GIT_COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -198,12 +387,15 @@ GATE_EXIT=""
 DRAIN_STARTED_AT=""
 DRAIN_COMPLETED_AT=""
 DRAIN_ELAPSED_SECONDS=""
-STREAM_LOG_CAPTURED=false
-STREAM_LOG_FOLLOWER_PID=""
+TIER0_DRAIN_STARTED_AT=""
+TIER0_DRAIN_COMPLETED_AT=""
+TIER0_DRAIN_ELAPSED_SECONDS=""
 
 mkdir -p \
   "$EXP_DIR" "$EXP_DATA" "$LOG_DIR" "$EXP_DIR/offsets" \
   "$EXP_DIR/spark" "$EXP_DIR/meta"
+printf '%s\n' "${GENERATOR_CONFS[@]}" > "$EXP_DIR/meta/generator-confs.txt"
+printf '%s\n' "${WAREHOUSE_CONFS[@]}" > "$EXP_DIR/meta/warehouse-confs.txt"
 
 export EXP_ID NAME TARGET_DT PROFILE DAYS DURATION_SECONDS TARGET_EVENT_DAYS MAX_EVENTS
 export LINEAGE_ENABLED SPARK_MASTER DRIVER_MEMORY SHUFFLE_PARTITIONS
@@ -215,7 +407,14 @@ export REUSE_ODS_FROM REUSE_LAKE_ROOT REUSE_INPUT SOURCE_LAKE_ROOT
 export DRAIN_TIMEOUT_SECONDS DRAIN_QUIET_SECONDS LAG_SAMPLE_SECONDS
 export TARGET_EVENT_DAYS_EXPLICIT MAX_EVENTS_EXPLICIT
 export DRAIN_STARTED_AT DRAIN_COMPLETED_AT DRAIN_ELAPSED_SECONDS
+export TIER0_DRAIN_STARTED_AT TIER0_DRAIN_COMPLETED_AT TIER0_DRAIN_ELAPSED_SECONDS
 export CRT_FILER_URL CRT_S3_BUCKET
+export STREAM_TOPOLOGY SPARK_MASTER DRIVER_MEMORY
+export EXECUTOR_INSTANCES EXECUTOR_CORES EXECUTOR_MEMORY CORES_MAX
+export DYNAMIC_ALLOCATION_ENABLED AQE_ENABLED AQE_COALESCE_ENABLED
+export ODS_TRIGGER ODS_TRIGGER_SECONDS TIER0_TRIGGER TIER0_TRIGGER_SECONDS
+export LOAD_MODE TIER0_STARTING_VERSION
+export SKIP_DOWNSTREAM
 
 write_manifest() {
   python3 - "$MANIFEST" <<'PY'
@@ -260,8 +459,21 @@ data.update({
         "max_events_explicit": env("MAX_EVENTS_EXPLICIT") == "true",
     },
     "runtime": {
+        "stream_topology": env("STREAM_TOPOLOGY"),
+        "load_mode": env("LOAD_MODE"),
+        "skip_downstream": env("SKIP_DOWNSTREAM") == "true",
+        "ods_trigger": "default" if env("ODS_TRIGGER_SECONDS") == "0" else f"{env('ODS_TRIGGER_SECONDS')}s",
+        "tier0_trigger": "default" if env("TIER0_TRIGGER_SECONDS") == "0" else f"{env('TIER0_TRIGGER_SECONDS')}s",
+        "tier0_starting_version": env("TIER0_STARTING_VERSION") or None,
         "spark_master": env("SPARK_MASTER"),
         "driver_memory": env("DRIVER_MEMORY"),
+        "executor_instances": env("EXECUTOR_INSTANCES"),
+        "executor_cores": env("EXECUTOR_CORES"),
+        "executor_memory": env("EXECUTOR_MEMORY"),
+        "cores_max": env("CORES_MAX"),
+        "dynamic_allocation_enabled": env("DYNAMIC_ALLOCATION_ENABLED") == "true",
+        "aqe_enabled": env("AQE_ENABLED") == "true",
+        "aqe_coalesce_enabled": env("AQE_COALESCE_ENABLED") == "true",
         "shuffle_partitions": env("SHUFFLE_PARTITIONS"),
         "lineage_enabled": env("LINEAGE_ENABLED") == "true",
         "pipeline_run_id": env("PIPELINE_RUN_ID"),
@@ -271,6 +483,9 @@ data.update({
         "drain_started_at_epoch": int(env("DRAIN_STARTED_AT")) if env("DRAIN_STARTED_AT") else None,
         "drain_completed_at_epoch": int(env("DRAIN_COMPLETED_AT")) if env("DRAIN_COMPLETED_AT") else None,
         "drain_elapsed_seconds": int(env("DRAIN_ELAPSED_SECONDS")) if env("DRAIN_ELAPSED_SECONDS") else None,
+        "tier0_drain_started_at_epoch": int(env("TIER0_DRAIN_STARTED_AT")) if env("TIER0_DRAIN_STARTED_AT") else None,
+        "tier0_drain_completed_at_epoch": int(env("TIER0_DRAIN_COMPLETED_AT")) if env("TIER0_DRAIN_COMPLETED_AT") else None,
+        "tier0_drain_elapsed_seconds": int(env("TIER0_DRAIN_ELAPSED_SECONDS")) if env("TIER0_DRAIN_ELAPSED_SECONDS") else None,
         "checkpoint_filer_url": env("CRT_FILER_URL"),
     },
     "isolation": {
@@ -294,6 +509,25 @@ for name in ("start", "end"):
     if text:
         offsets[name] = text.splitlines()
 data["kafka_offsets"] = offsets
+spark_conf_path = pathlib.Path(env("EXP_DIR")) / "spark" / "spark-confs.txt"
+if spark_conf_path.is_file():
+    data["runtime"]["spark_confs"] = spark_conf_path.read_text(
+        encoding="utf-8"
+    ).splitlines()
+generator_conf_path = pathlib.Path(env("EXP_DIR")) / "meta" / "generator-confs.txt"
+if generator_conf_path.is_file():
+    data["runtime"]["generator_confs"] = [
+        line
+        for line in generator_conf_path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+warehouse_conf_path = pathlib.Path(env("EXP_DIR")) / "meta" / "warehouse-confs.txt"
+if warehouse_conf_path.is_file():
+    data["runtime"]["warehouse_confs"] = [
+        line
+        for line in warehouse_conf_path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
 apps_path = pathlib.Path(env("EXP_DIR")) / "spark" / "applications.json"
 if apps_path.is_file():
     data["spark_applications"] = json.loads(apps_path.read_text())
@@ -310,56 +544,68 @@ PY
 }
 
 stop_containers() {
+  local role
   if [[ "$KEEP_CONTAINERS" == "true" ]]; then
-    capture_stream_log
+    for role in "${STREAM_ROLES[@]}"; do
+      capture_stream_log "$role"
+    done
     return
   fi
   set +e
-  capture_stream_log
-  docker stop "$STREAM_CONTAINER" >/dev/null 2>&1
-  docker rm "$STREAM_CONTAINER" >/dev/null 2>&1
+  for role in "${STREAM_ROLES[@]}"; do
+    capture_stream_log "$role"
+    docker stop "${STREAM_CONTAINER_BY_ROLE[$role]}" >/dev/null 2>&1
+    docker rm "${STREAM_CONTAINER_BY_ROLE[$role]}" >/dev/null 2>&1
+  done
   docker stop "$GENERATOR_CONTAINER" >/dev/null 2>&1
   docker rm "$GENERATOR_CONTAINER" >/dev/null 2>&1
   set -e
 }
 
 capture_stream_log() {
-  local temporary_log="$LOG_DIR/.stream.log.tmp"
-  if [[ "$STREAM_LOG_CAPTURED" == "true" ]]; then
+  local role="$1"
+  local container="${STREAM_CONTAINER_BY_ROLE[$role]}"
+  local log_file="${STREAM_LOG_BY_ROLE[$role]}"
+  local temporary_log="$log_file.tmp"
+  if [[ "${STREAM_LOG_CAPTURED_BY_ROLE[$role]}" == "true" ]]; then
     return
   fi
-  if ! docker inspect "$STREAM_CONTAINER" >/dev/null 2>&1; then
+  if ! docker inspect "$container" >/dev/null 2>&1; then
     return
   fi
-  if docker logs --timestamps "$STREAM_CONTAINER" > "$temporary_log" 2>&1 \
+  if docker logs --timestamps "$container" > "$temporary_log" 2>&1 \
       && [[ -s "$temporary_log" ]]; then
-    mv "$temporary_log" "$LOG_DIR/stream.log"
-    STREAM_LOG_CAPTURED=true
+    mv "$temporary_log" "$log_file"
+    STREAM_LOG_CAPTURED_BY_ROLE[$role]=true
   else
     rm -f "$temporary_log"
   fi
 }
 
 stop_stream_log_follower() {
-  if [[ -n "$STREAM_LOG_FOLLOWER_PID" ]]; then
-    kill "$STREAM_LOG_FOLLOWER_PID" >/dev/null 2>&1 || true
-    wait "$STREAM_LOG_FOLLOWER_PID" >/dev/null 2>&1 || true
-    STREAM_LOG_FOLLOWER_PID=""
-    if [[ -s "$LOG_DIR/stream.log" ]]; then
-      STREAM_LOG_CAPTURED=true
+  local role="$1"
+  local pid="${STREAM_LOG_PID_BY_ROLE[$role]}"
+  if [[ -n "$pid" ]]; then
+    kill "$pid" >/dev/null 2>&1 || true
+    wait "$pid" >/dev/null 2>&1 || true
+    STREAM_LOG_PID_BY_ROLE[$role]=""
+    if [[ -s "${STREAM_LOG_BY_ROLE[$role]}" ]]; then
+      STREAM_LOG_CAPTURED_BY_ROLE[$role]=true
     fi
   fi
 }
 
 start_stream_log_follower() {
-  : > "$LOG_DIR/stream.log"
-  docker logs --follow --timestamps "$STREAM_CONTAINER" \
-    > "$LOG_DIR/stream.log" 2>&1 &
-  STREAM_LOG_FOLLOWER_PID=$!
+  local role="$1"
+  local container="${STREAM_CONTAINER_BY_ROLE[$role]}"
+  local log_file="${STREAM_LOG_BY_ROLE[$role]}"
+  : > "$log_file"
+  docker logs --follow --timestamps "$container" > "$log_file" 2>&1 &
+  STREAM_LOG_PID_BY_ROLE[$role]=$!
   sleep 1
-  if ! kill -0 "$STREAM_LOG_FOLLOWER_PID" >/dev/null 2>&1; then
-    STREAM_LOG_FOLLOWER_PID=""
-    fail "could not follow StreamApp logs for online lag sampling"
+  if ! kill -0 "${STREAM_LOG_PID_BY_ROLE[$role]}" >/dev/null 2>&1; then
+    STREAM_LOG_PID_BY_ROLE[$role]=""
+    fail "could not follow StreamApp log for role=$role"
   fi
 }
 
@@ -395,9 +641,12 @@ PY
 
 on_exit() {
   local rc=$?
+  local role
   set +e
   stop_lag_sampler
-  stop_stream_log_follower
+  for role in "${STREAM_ROLES[@]}"; do
+    stop_stream_log_follower "$role"
+  done
   if [[ "$rc" -ne 0 && "$STATUS" != "completed" ]]; then
     STATUS="failed"
   fi
@@ -495,15 +744,37 @@ JAVA_OPTS+=" -Dkafka.topic.events=$EVENTS_TOPIC -Dkafka.topic.truth=$TRUTH_TOPIC
 JAVA_OPTS+=" -Dmock.data.dir=/opt/crt/experiment-data"
 JAVA_OPTS+=" -Dlineage.observed.dir=/opt/crt/experiment-data/lineage/observed"
 JAVA_OPTS+=" -Dspark.sql.shuffle.partitions=$SHUFFLE_PARTITIONS"
+JAVA_OPTS+=" -Dspark.sql.adaptive.enabled=$AQE_ENABLED"
+JAVA_OPTS+=" -Dspark.sql.adaptive.coalescePartitions.enabled=$AQE_COALESCE_ENABLED"
+JAVA_OPTS+=" -Dstream.trigger.ods.seconds=$ODS_TRIGGER_SECONDS"
+JAVA_OPTS+=" -Dstream.trigger.tier0.seconds=$TIER0_TRIGGER_SECONDS"
+[[ -n "$TIER0_STARTING_VERSION" ]] \
+  && JAVA_OPTS+=" -Dtier0.starting.version=$TIER0_STARTING_VERSION"
+for conf in "${WAREHOUSE_CONFS[@]}"; do
+  JAVA_OPTS+=" -D$conf"
+done
 
 SPARK_CONFS=(
   --conf spark.eventLog.enabled=true
   --conf spark.eventLog.dir=file:///opt/spark-events
   --conf spark.eventLog.compress=true
+  --conf spark.dynamicAllocation.enabled="$DYNAMIC_ALLOCATION_ENABLED"
+  --conf spark.sql.shuffle.partitions="$SHUFFLE_PARTITIONS"
+  --conf spark.sql.adaptive.enabled="$AQE_ENABLED"
+  --conf spark.sql.adaptive.coalescePartitions.enabled="$AQE_COALESCE_ENABLED"
 )
+[[ -n "$EXECUTOR_INSTANCES" ]] \
+  && SPARK_CONFS+=(--conf spark.executor.instances="$EXECUTOR_INSTANCES")
+[[ -n "$EXECUTOR_CORES" ]] \
+  && SPARK_CONFS+=(--conf spark.executor.cores="$EXECUTOR_CORES")
+[[ -n "$EXECUTOR_MEMORY" ]] \
+  && SPARK_CONFS+=(--conf spark.executor.memory="$EXECUTOR_MEMORY")
+[[ -n "$CORES_MAX" ]] \
+  && SPARK_CONFS+=(--conf spark.cores.max="$CORES_MAX")
 for conf in "${EXTRA_CONFS[@]}"; do
   SPARK_CONFS+=(--conf "$conf")
 done
+printf '%s\n' "${SPARK_CONFS[@]}" > "$EXP_DIR/spark/spark-confs.txt"
 
 run_spark_class() {
   local class="$1"
@@ -594,9 +865,11 @@ SCALA
     -i /opt/crt/experiment-copy.scala
 }
 
-start_stream() {
+start_stream_role() {
+  local role="$1"
+  local container="${STREAM_CONTAINER_BY_ROLE[$role]}"
   docker compose -f "$COMPOSE" --profile tools run -d -T --no-deps \
-    --name "$STREAM_CONTAINER" \
+    --name "$container" \
     -e CRT_PIPELINE_RUN_ID="$PIPELINE_RUN_ID" \
     -e CRT_OBSERVED_LINEAGE_ENABLED="$LINEAGE_ENABLED" \
     -e CRT_OBSERVED_LINEAGE_LONG_RUNNING=true \
@@ -604,11 +877,31 @@ start_stream() {
     --entrypoint /opt/spark/bin/spark-submit spark \
     --master "$SPARK_MASTER" \
     --driver-memory "$DRIVER_MEMORY" \
-    --driver-java-options "$JAVA_OPTS" \
+    --driver-java-options "$JAVA_OPTS -Dstream.role=$role" \
     "${SPARK_CONFS[@]}" \
     --jars "$JAR_LIST" \
     --class com.hub.app.StreamApp \
     /opt/crt/warehouse/crt-warehouse-0.1.0.jar >/dev/null
+}
+
+wait_stream_role_ready() {
+  local role="$1"
+  local container="${STREAM_CONTAINER_BY_ROLE[$role]}"
+  local ready=false
+  for _ in $(seq 1 150); do
+    if docker logs "$container" 2>&1 | grep -q '\[StreamApp\] started'; then
+      ready=true
+      break
+    fi
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null || echo false)" != "true" ]]; then
+      break
+    fi
+    sleep 2
+  done
+  if [[ "$ready" != "true" ]]; then
+    docker logs "$container" > "$LOG_DIR/stream-$role-start-failure.log" 2>&1 || true
+    fail "experiment stream role=$role did not start"
+  fi
 }
 
 run_generator() {
@@ -628,11 +921,60 @@ run_generator() {
   args+=("-Dmock.run.duration.seconds=$DURATION_SECONDS")
   [[ -n "$TARGET_EVENT_DAYS" ]] && args+=("-Dmock.run.target.event.days=$TARGET_EVENT_DAYS")
   [[ -n "$MAX_EVENTS" ]] && args+=("-Dmock.run.max.events=$MAX_EVENTS")
+  for conf in "${GENERATOR_CONFS[@]}"; do
+    args+=("-D$conf")
+  done
   docker compose -f "$COMPOSE" --profile generator run --rm -T --no-deps \
     --name "$GENERATOR_CONTAINER" \
     -v "$EXP_DATA:/opt/crt/experiment-data" \
     --entrypoint /opt/java/openjdk/bin/java generator \
     "${args[@]}" -jar /opt/crt/generator/app.jar
+}
+
+run_generator_phase() {
+  local sample_online="$1"
+  PHASE="generator"
+  write_manifest
+  generator_state_fingerprint > "$EXP_DIR/meta/generator-base-state-before.txt"
+  [[ "$sample_online" == "true" ]] && start_lag_sampler online
+  if ! run_capture "$LOG_DIR/generator.log" run_generator; then
+    stop_lag_sampler
+    fail "generator failed; inspect $LOG_DIR/generator.log"
+  fi
+  stop_lag_sampler
+  generator_state_fingerprint > "$EXP_DIR/meta/generator-base-state-after.txt"
+  if ! cmp -s \
+    "$EXP_DIR/meta/generator-base-state-before.txt" \
+    "$EXP_DIR/meta/generator-base-state-after.txt"; then
+    fail "Generator modified original RealTime/data_files state; isolation guard failed"
+  fi
+  if ! compgen -G "$EXP_DATA/run_manifest/*.json" >/dev/null; then
+    fail "Generator manifest was not written to the experiment data directory"
+  fi
+}
+
+start_all_stream_roles() {
+  local role
+  for role in "${STREAM_ROLES[@]}"; do
+    start_stream_role "$role"
+    wait_stream_role_ready "$role"
+  done
+}
+
+start_all_stream_log_followers() {
+  local role
+  for role in "${STREAM_ROLES[@]}"; do
+    start_stream_log_follower "$role"
+  done
+}
+
+stop_all_streams() {
+  local role
+  for role in "${STREAM_ROLES[@]}"; do
+    stop_stream_log_follower "$role"
+    capture_stream_log "$role"
+  done
+  stop_containers
 }
 
 snapshot_offsets() {
@@ -657,7 +999,7 @@ topic_end_offsets() {
 stream_checkpoint_offsets() {
   python3 - \
     "$CRT_FILER_URL" "$CRT_S3_BUCKET" "$EXP_ID" \
-    "$EVENTS_TOPIC" "$TRUTH_TOPIC" "$LOG_DIR/stream.log" <<'PY'
+    "$EVENTS_TOPIC" "$TRUTH_TOPIC" "$ODS_STREAM_LOG" <<'PY'
 import datetime
 import json
 import pathlib
@@ -768,8 +1110,101 @@ print(
 PY
 }
 
+tier0_checkpoint_versions() {
+  python3 - "$CRT_FILER_URL" "$CRT_S3_BUCKET" "$EXP_ID" <<'PY'
+import json
+import pathlib
+import sys
+import urllib.parse
+import urllib.request
+
+filer, bucket, experiment_id = sys.argv[1:]
+headers = {"Accept": "application/json"}
+
+def urlopen_json(url):
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response)
+
+base = (
+    f"{filer.rstrip('/')}/buckets/{urllib.parse.quote(bucket)}"
+    f"/experiments/{urllib.parse.quote(experiment_id)}"
+)
+
+delta_listing = urlopen_json(f"{base}/ods/events/_delta_log/?limit=10000&pretty=y")
+delta_versions = []
+for entry in delta_listing.get("Entries", []):
+    name = pathlib.Path(entry.get("FullPath", "")).name
+    if name.endswith(".json") and name[:-5].isdigit():
+        delta_versions.append(int(name[:-5]))
+if not delta_versions:
+    print("-1\t-1\tunavailable")
+    raise SystemExit(0)
+delta_version = max(delta_versions)
+
+checkpoint_base = f"{base}/_checkpoint/stream/tier0"
+commits_listing = urlopen_json(f"{checkpoint_base}/commits/?limit=10000&pretty=y")
+committed_batches = [
+    int(pathlib.Path(entry.get("FullPath", "")).name)
+    for entry in commits_listing.get("Entries", [])
+    if pathlib.Path(entry.get("FullPath", "")).name.isdigit()
+]
+if not committed_batches:
+    print(f"{delta_version}\t-1\tunavailable")
+    raise SystemExit(0)
+committed_batch = max(committed_batches)
+
+offsets_listing = urlopen_json(f"{checkpoint_base}/offsets/?limit=10000&pretty=y")
+offset_paths = {}
+for entry in offsets_listing.get("Entries", []):
+    name = pathlib.Path(entry.get("FullPath", "")).name
+    if name.isdigit():
+        offset_paths[int(name)] = entry.get("FullPath", "")
+if committed_batch not in offset_paths:
+    print(f"{delta_version}\t-1\tunavailable")
+    raise SystemExit(0)
+
+offset_url = (
+    f"{filer.rstrip('/')}"
+    f"{urllib.parse.quote(offset_paths[committed_batch], safe='/')}?download=true"
+)
+request = urllib.request.Request(offset_url, headers=headers)
+with urllib.request.urlopen(request, timeout=10) as response:
+    lines = response.read().decode("utf-8").splitlines()
+
+documents = []
+for line in lines:
+    if line.startswith("{"):
+        try:
+            documents.append(json.loads(line))
+        except json.JSONDecodeError:
+            pass
+
+def versions(value):
+    found = []
+    if isinstance(value, dict):
+        for key in ("sourceVersion", "reservoirVersion", "version", "logOffset"):
+            candidate = value.get(key)
+            if isinstance(candidate, int):
+                found.append(candidate)
+        for nested in value.values():
+            found.extend(versions(nested))
+    elif isinstance(value, list):
+        for nested in value:
+            found.extend(versions(nested))
+    return found
+
+candidates = [version for document in documents for version in versions(document)]
+if not candidates:
+    print(f"{delta_version}\t-1\tunavailable")
+    raise SystemExit(0)
+tier0_version = max(candidates)
+print(f"{delta_version}\t{tier0_version}\t{max(0, delta_version - tier0_version)}")
+PY
+}
+
 prepare_lag_log() {
-  printf 'timestamp\tepoch_seconds\tphase\tevents_end_offset\ttruth_end_offset\tevents_processed_offset\ttruth_processed_offset\ttotal_lag\tevents_batch_log_epoch\tevents_batch_id\tevents_batch_rows\ttruth_batch_log_epoch\ttruth_batch_id\ttruth_batch_rows\n' \
+  printf 'timestamp\tepoch_seconds\tphase\tevents_end_offset\ttruth_end_offset\tevents_processed_offset\ttruth_processed_offset\ttotal_lag\tevents_batch_log_epoch\tevents_batch_id\tevents_batch_rows\ttruth_batch_log_epoch\ttruth_batch_id\ttruth_batch_rows\tods_delta_version\ttier0_processed_version\ttier0_lag\n' \
     > "$EXP_DIR/offsets/lag-samples.tsv"
 }
 
@@ -778,6 +1213,8 @@ record_lag_sample() {
   local events_end truth_end checkpoint_offsets events_processed truth_processed lag
   local events_batch_log_epoch="-1" events_batch_id="-1" events_batch_rows="-1"
   local truth_batch_log_epoch="-1" truth_batch_id="-1" truth_batch_rows="-1"
+  local ods_delta_version="unavailable" tier0_processed_version="unavailable" tier0_lag="unavailable"
+  local tier0_versions=""
   events_end="$(topic_end_offsets "$EVENTS_TOPIC" 2>/dev/null || echo -1)"
   truth_end="$(topic_end_offsets "$TRUTH_TOPIC" 2>/dev/null || echo -1)"
   if checkpoint_offsets="$(stream_checkpoint_offsets 2>/dev/null)"; then
@@ -793,11 +1230,17 @@ record_lag_sample() {
     truth_processed="unavailable"
     lag="unavailable"
   fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  if [[ "$STREAM_TOPOLOGY" != "ods" ]]; then
+    if tier0_versions="$(tier0_checkpoint_versions 2>/dev/null)"; then
+      IFS=$'\t' read -r ods_delta_version tier0_processed_version tier0_lag <<< "$tier0_versions"
+    fi
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$(date --iso-8601=seconds)" "$(date +%s)" "$phase" \
     "$events_end" "$truth_end" "$events_processed" "$truth_processed" "$lag" \
     "$events_batch_log_epoch" "$events_batch_id" "$events_batch_rows" \
     "$truth_batch_log_epoch" "$truth_batch_id" "$truth_batch_rows" \
+    "$ods_delta_version" "$tier0_processed_version" "$tier0_lag" \
     >> "$EXP_DIR/offsets/lag-samples.tsv"
 }
 
@@ -864,6 +1307,47 @@ wait_for_stream_drain() {
     || fail "Kafka lag did not remain zero for ${DRAIN_QUIET_SECONDS}s within ${DRAIN_TIMEOUT_SECONDS}s; inspect $EXP_DIR/offsets/lag-samples.tsv"
 }
 
+wait_for_tier0_drain() {
+  local started_at now elapsed lag quiet=0 quiet_since=0 success=false
+  started_at="$(date +%s)"
+  while true; do
+    record_lag_sample tier0-drain
+    lag="$(
+      tail -n 1 "$EXP_DIR/offsets/lag-samples.tsv" \
+        | awk -F '\t' '{print $17}'
+    )"
+
+    now="$(date +%s)"
+    if [[ "$lag" =~ ^[0-9]+$ ]] && (( lag == 0 )); then
+      (( quiet_since == 0 )) && quiet_since="$now"
+      quiet=$(( now - quiet_since + 1 ))
+    else
+      quiet=0
+      quiet_since=0
+    fi
+
+    echo "Tier0 drain: lag=${lag} quiet=${quiet}/${DRAIN_QUIET_SECONDS}s"
+    if (( quiet >= DRAIN_QUIET_SECONDS )); then
+      success=true
+      break
+    fi
+
+    elapsed=$(( now - started_at ))
+    if (( elapsed >= DRAIN_TIMEOUT_SECONDS )); then
+      break
+    fi
+    sleep "$LAG_SAMPLE_SECONDS"
+  done
+
+  now="$(date +%s)"
+  TIER0_DRAIN_STARTED_AT="$started_at"
+  TIER0_DRAIN_COMPLETED_AT="$now"
+  TIER0_DRAIN_ELAPSED_SECONDS=$(( now - started_at ))
+  export TIER0_DRAIN_STARTED_AT TIER0_DRAIN_COMPLETED_AT TIER0_DRAIN_ELAPSED_SECONDS
+  [[ "$success" == "true" ]] \
+    || fail "Tier0 did not catch up to ODS within ${DRAIN_TIMEOUT_SECONDS}s; inspect $EXP_DIR/offsets/lag-samples.tsv"
+}
+
 generator_state_fingerprint() {
   for path in \
     "$ROOT/RealTime/data_files/.sim_clock" \
@@ -892,94 +1376,85 @@ if [[ "$REUSE_INPUT" == "true" ]]; then
   if ! run_capture "$LOG_DIR/copy-reused-ods.log" copy_reused_ods; then
     fail "failed to copy ODS from $SOURCE_LAKE_ROOT"
   fi
+
+  if [[ "$STREAM_TOPOLOGY" == "tier0" ]]; then
+    PHASE="stream-tier0-replay"
+    write_manifest
+    prepare_lag_log
+    start_all_stream_roles
+    start_all_stream_log_followers
+    echo "Replay ODS copied; waiting for Tier0 to catch up"
+    wait_for_tier0_drain
+    stop_all_streams
+  fi
 else
+  snapshot_offsets start
+  if [[ "$LOAD_MODE" == "preload" ]]; then
+    PHASE="preload"
+    write_manifest
+    run_generator_phase false
+    snapshot_offsets producer-end
+  fi
+
   PHASE="stream"
   write_manifest
-  start_stream
-  stream_ready=false
-  for _ in $(seq 1 120); do
-    if docker logs "$STREAM_CONTAINER" 2>&1 | grep -q '\[StreamApp\] started'; then
-      stream_ready=true
-      break
-    fi
-    if [[ "$(docker inspect -f '{{.State.Running}}' "$STREAM_CONTAINER" 2>/dev/null || echo false)" != "true" ]]; then
-      break
-    fi
-    sleep 2
-  done
-  if [[ "$stream_ready" != "true" ]]; then
-    docker logs "$STREAM_CONTAINER" > "$LOG_DIR/stream-start-failure.log" 2>&1 || true
-    fail "experiment stream did not start"
-  fi
-
-  snapshot_offsets start
+  start_all_stream_roles
   prepare_lag_log
-  start_stream_log_follower
+  start_all_stream_log_followers
 
-  PHASE="generator"
-  write_manifest
-  generator_state_fingerprint > "$EXP_DIR/meta/generator-base-state-before.txt"
-  start_lag_sampler online
-  if ! run_capture "$LOG_DIR/generator.log" run_generator; then
-    stop_lag_sampler
-    fail "generator failed; inspect $LOG_DIR/generator.log"
-  fi
-  stop_lag_sampler
-  generator_state_fingerprint > "$EXP_DIR/meta/generator-base-state-after.txt"
-  if ! cmp -s \
-    "$EXP_DIR/meta/generator-base-state-before.txt" \
-    "$EXP_DIR/meta/generator-base-state-after.txt"; then
-    fail "Generator modified original RealTime/data_files state; isolation guard failed"
-  fi
-  if ! compgen -G "$EXP_DATA/run_manifest/*.json" >/dev/null; then
-    fail "Generator manifest was not written to the experiment data directory"
+  if [[ "$LOAD_MODE" == "concurrent" ]]; then
+    run_generator_phase true
+    snapshot_offsets producer-end
   fi
 
-  snapshot_offsets producer-end
-  echo "Generator finished; waiting for Kafka lag=0 for ${DRAIN_QUIET_SECONDS}s"
+  echo "Input phase finished; waiting for Kafka lag=0 for ${DRAIN_QUIET_SECONDS}s"
   wait_for_stream_drain
-  snapshot_offsets end
-  stop_stream_log_follower
-  capture_stream_log
-  stop_containers
-fi
-
-if [[ "$TARGET_DT" == "auto" ]]; then
-  PHASE="resolve-target-dt"
-  write_manifest
-  TARGET_DT="$(resolve_target_dt)"
-  export TARGET_DT
-  [[ "$TARGET_DT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
-    || fail "could not resolve a complete target dt"
-  echo "Resolved target_dt=$TARGET_DT"
-fi
-
-run_step_required() {
-  local phase="$1"
-  local log="$2"
-  shift 2
-  PHASE="$phase"
-  write_manifest
-  if ! run_capture "$log" "$@"; then
-    fail "$phase failed; inspect $log"
+  if [[ "$STREAM_TOPOLOGY" != "ods" ]]; then
+    echo "Kafka drained; waiting for Tier0 to catch up to ODS"
+    wait_for_tier0_drain
   fi
-}
+  snapshot_offsets end
+  stop_all_streams
+fi
 
-run_step_required batch "$LOG_DIR/batch.log" \
-  run_spark_class com.hub.app.BatchApp --step all --days "$DAYS"
-run_step_required verify "$LOG_DIR/verify.log" \
-  run_spark_class com.hub.app.VerifyApp --days "$DAYS"
+if [[ "$SKIP_DOWNSTREAM" != "true" ]]; then
+  if [[ "$TARGET_DT" == "auto" ]]; then
+    PHASE="resolve-target-dt"
+    write_manifest
+    TARGET_DT="$(resolve_target_dt)"
+    export TARGET_DT
+    [[ "$TARGET_DT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
+      || fail "could not resolve a complete target dt"
+    echo "Resolved target_dt=$TARGET_DT"
+  fi
 
-PHASE="gate"
-write_manifest
-set +e
-run_capture "$LOG_DIR/gate.log" \
-  run_spark_class com.hub.app.GateApp --stage all --dt "$TARGET_DT"
-GATE_EXIT=$?
-set -e
-export GATE_EXIT
-if [[ "$GATE_EXIT" -ne 0 && "$GATE_EXIT" -ne 1 && "$GATE_EXIT" -ne 2 ]]; then
-  fail "Gate execution failed unexpectedly with exit $GATE_EXIT"
+  run_step_required() {
+    local phase="$1"
+    local log="$2"
+    shift 2
+    PHASE="$phase"
+    write_manifest
+    if ! run_capture "$log" "$@"; then
+      fail "$phase failed; inspect $log"
+    fi
+  }
+
+  run_step_required batch "$LOG_DIR/batch.log" \
+    run_spark_class com.hub.app.BatchApp --step all --days "$DAYS"
+  run_step_required verify "$LOG_DIR/verify.log" \
+    run_spark_class com.hub.app.VerifyApp --days "$DAYS"
+
+  PHASE="gate"
+  write_manifest
+  set +e
+  run_capture "$LOG_DIR/gate.log" \
+    run_spark_class com.hub.app.GateApp --stage all --dt "$TARGET_DT"
+  GATE_EXIT=$?
+  set -e
+  export GATE_EXIT
+  if [[ "$GATE_EXIT" -ne 0 && "$GATE_EXIT" -ne 1 && "$GATE_EXIT" -ne 2 ]]; then
+    fail "Gate execution failed unexpectedly with exit $GATE_EXIT"
+  fi
 fi
 
 PHASE="finalize"
@@ -994,13 +1469,19 @@ profile=$PROFILE
 online_duration_seconds=$DURATION_SECONDS
 target_event_days=$TARGET_EVENT_DAYS
 max_events=$MAX_EVENTS
+stream_topology=$STREAM_TOPOLOGY
 spark_master=$SPARK_MASTER
 driver_memory=$DRIVER_MEMORY
+dynamic_allocation_enabled=$DYNAMIC_ALLOCATION_ENABLED
+aqe_enabled=$AQE_ENABLED
+aqe_coalesce_enabled=$AQE_COALESCE_ENABLED
 shuffle_partitions=$SHUFFLE_PARTITIONS
 lineage_enabled=$LINEAGE_ENABLED
+skip_downstream=$SKIP_DOWNSTREAM
 drain_timeout_seconds=$DRAIN_TIMEOUT_SECONDS
 drain_quiet_seconds=$DRAIN_QUIET_SECONDS
 drain_elapsed_seconds=$DRAIN_ELAPSED_SECONDS
+tier0_drain_elapsed_seconds=$TIER0_DRAIN_ELAPSED_SECONDS
 lake_root=$LAKE_ROOT
 events_topic=$EVENTS_TOPIC
 truth_topic=$TRUTH_TOPIC

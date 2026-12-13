@@ -70,8 +70,11 @@ object Spark {
       .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
       .config("spark.sql.session.timeZone", Config.sessionTimeZone)
       .config("spark.sql.shuffle.partitions", Config.shufflePartitions)
-      .config("spark.sql.adaptive.enabled", "true")
-      .config("spark.sql.adaptive.coalescePartitions.enabled", "true")
+      .config("spark.sql.adaptive.enabled", Config.get("spark.sql.adaptive.enabled", "true"))
+      .config(
+        "spark.sql.adaptive.coalescePartitions.enabled",
+        Config.get("spark.sql.adaptive.coalescePartitions.enabled", "true")
+      )
 
     // 是否加载官方 OpenLineage Listener，由运行脚本和环境配置决定。
     ObservedLineageRuntime.configure(builder, appName)

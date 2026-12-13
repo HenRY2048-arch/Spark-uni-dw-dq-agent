@@ -3,8 +3,8 @@ package com.hub.stream
 import com.hub.common._
 import org.apache.spark.sql.expressions.Window
 import org.apache.spark.sql.functions._
-import org.apache.spark.sql.streaming.StreamingQuery
-import org.apache.spark.sql.{DataFrame, SparkSession}
+import org.apache.spark.sql.streaming.{DataStreamWriter, StreamingQuery, Trigger}
+import org.apache.spark.sql.{DataFrame, Row, SparkSession}
 
 /**
  * 流②：ODS → Tier0（秒级服务）。三个指标：
@@ -20,14 +20,25 @@ import org.apache.spark.sql.{DataFrame, SparkSession}
  */
 object Tier0 {
 
+  private def withConfiguredTrigger(writer: DataStreamWriter[Row]): DataStreamWriter[Row] =
+    Config.getLong("stream.trigger.tier0.seconds", 5L) match {
+      case seconds if seconds > 0 => writer.trigger(Trigger.ProcessingTime(s"$seconds seconds"))
+      case _ => writer
+    }
+
   def start(spark: SparkSession): StreamingQuery = {
     waitForOds(spark)
-    spark.readStream
-      .format("delta")
-      .load(Lake.odsEvents)
-      .writeStream
-      .foreachBatch { (batch: DataFrame, batchId: Long) => process(spark, batch, batchId) }
-      .trigger(org.apache.spark.sql.streaming.Trigger.ProcessingTime("5 seconds"))
+    val reader = spark.readStream.format("delta")
+    val configuredReader = Config.get("tier0.starting.version", "").trim match {
+      case "" => reader
+      case version => reader.option("startingVersion", version)
+    }
+    withConfiguredTrigger(
+      configuredReader
+        .load(Lake.odsEvents)
+        .writeStream
+        .foreachBatch { (batch: DataFrame, batchId: Long) => process(spark, batch, batchId) }
+    )
       .option("checkpointLocation", Lake.checkpoint("stream/tier0"))
       .queryName("tier0")
       .start()

@@ -92,6 +92,7 @@ object Config {
        |  lake=$lakeRoot,
        |  kafka=$kafkaBootstrap topics=${topicEvents}/${topicTruth},
        |  timezone=$sessionTimeZone shufflePartitions=$shufflePartitions,
+       |  triggers ods=${get("stream.trigger.ods.seconds", "5")}s tier0=${get("stream.trigger.tier0.seconds", "5")}s,
        |  redis=$redisHost:$redisPort,
        |  recomputeDays=$recomputeDays,
        |  s3a=${hadoopOptions.keys.mkString(",")}

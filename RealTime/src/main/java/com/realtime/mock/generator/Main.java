@@ -22,6 +22,8 @@ public class Main {
                 + " durationSec=" + AppConfig.RUN_DURATION_SECONDS
                 + " targetEventDays=" + AppConfig.RUN_TARGET_EVENT_DAYS
                 + " maxEvents=" + AppConfig.RUN_MAX_EVENTS
+                + " targetMessagesPerSec=" + AppConfig.TARGET_GENERATED_MESSAGES_PER_SECOND
+                + " targetRampMinutes=" + AppConfig.TARGET_RAMP_MINUTES
                 + " seed=" + AppConfig.RANDOM_SEED);
         System.out.println("[Chaos] enabled=" + AppConfig.CHAOS_ENABLED
                 + " d1=" + AppConfig.CHAOS_D1_ENABLED + "/" + AppConfig.CHAOS_D1_RATE
@@ -86,24 +88,33 @@ public class Main {
                     if (pauseMs > 0) Thread.sleep(pauseMs);
                 }
 
-                int eps = shaper.nextEps(elapsedMs);
                 long loopStart = System.currentTimeMillis();
 
-                for (int i = 0; i < eps && !stopping; i++) {
-                    GeneratedBatch batch = generator.generateNext();
-                    manifest.addEvents(batch.events.size());
-                    manifest.addTruths(batch.truths.size());
-
-                    for (EventLog event : batch.events) {
-                        List<FaultInjector.Payload> payloads = faultInjector.prepare(event);
-                        for (FaultInjector.Payload payload : payloads) {
-                            eventSender.sendRaw(payload.key, payload.value);
-                        }
+                if (AppConfig.TARGET_GENERATED_MESSAGES_PER_SECOND > 0) {
+                    long desiredThisLoop = AppConfig.TARGET_GENERATED_MESSAGES_PER_SECOND;
+                    if (AppConfig.TARGET_RAMP_MINUTES > 0) {
+                        double progress = Math.min(
+                                1.0,
+                                elapsedMs / (AppConfig.TARGET_RAMP_MINUTES * 60_000.0));
+                        desiredThisLoop = Math.max(
+                                0L,
+                                Math.round(AppConfig.TARGET_GENERATED_MESSAGES_PER_SECOND * progress));
                     }
-                    for (GroundTruth truth : batch.truths) truthSender.send(truth);
-
-                    if (AppConfig.RUN_MAX_EVENTS > 0
-                            && manifest.events() >= AppConfig.RUN_MAX_EVENTS) break;
+                    long before = manifest.events() + manifest.truths();
+                    while (!stopping
+                            && manifest.events() + manifest.truths() - before < desiredThisLoop
+                            && System.currentTimeMillis() - loopStart < 1000L) {
+                        generateAndSend(generator, faultInjector, eventSender, truthSender, manifest);
+                        if (AppConfig.RUN_MAX_EVENTS > 0
+                                && manifest.events() >= AppConfig.RUN_MAX_EVENTS) break;
+                    }
+                } else {
+                    int eps = shaper.nextEps(elapsedMs);
+                    for (int i = 0; i < eps && !stopping; i++) {
+                        generateAndSend(generator, faultInjector, eventSender, truthSender, manifest);
+                        if (AppConfig.RUN_MAX_EVENTS > 0
+                                && manifest.events() >= AppConfig.RUN_MAX_EVENTS) break;
+                    }
                 }
 
                 Thread.sleep(5 + loopRandom.nextInt(16));
@@ -132,6 +143,24 @@ public class Main {
         if (AppConfig.RUN_MAX_EVENTS > 0
                 && manifest.events() >= AppConfig.RUN_MAX_EVENTS) return "max_events";
         return null;
+    }
+
+    private static void generateAndSend(MockGenerator generator,
+                                        FaultInjector faultInjector,
+                                        KafkaSender eventSender,
+                                        KafkaSender truthSender,
+                                        RunManifest manifest) {
+        GeneratedBatch batch = generator.generateNext();
+        manifest.addEvents(batch.events.size());
+        manifest.addTruths(batch.truths.size());
+
+        for (EventLog event : batch.events) {
+            List<FaultInjector.Payload> payloads = faultInjector.prepare(event);
+            for (FaultInjector.Payload payload : payloads) {
+                eventSender.sendRaw(payload.key, payload.value);
+            }
+        }
+        for (GroundTruth truth : batch.truths) truthSender.send(truth);
     }
 
     private static void finish(String reason, MockGenerator generator,

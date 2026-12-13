@@ -131,6 +131,12 @@ public class AppConfig {
     public static final int EPS_SKEW_BURST_MIN = Integer.parseInt(get("mock.eps.skew.burst.min", "300"));
     public static final int EPS_SKEW_BURST_MAX = Integer.parseInt(get("mock.eps.skew.burst.max", "600"));
     public static final double EPS_SKEW_BURST_PROB = Double.parseDouble(get("mock.eps.skew.burst.prob", "0.02"));
+    /** >0 时忽略 EPS 档位，按实际 generated events+truth 消息数控制每秒目标。 */
+    public static final long TARGET_GENERATED_MESSAGES_PER_SECOND =
+            Long.parseLong(get("mock.load.target.generated.messages.per.second", "0"));
+    /** 目标消息速率的线性升压时间；0 表示立即达到目标。 */
+    public static final int TARGET_RAMP_MINUTES =
+            Integer.parseInt(get("mock.load.target.ramp.minutes", "0"));
 
     // ---- 归因真值（P1.4）----
     public static final String TRUTH_TOPIC = get("mock.truth.topic", "content_groundtruth");

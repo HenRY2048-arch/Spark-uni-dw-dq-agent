@@ -77,6 +77,9 @@ public final class RunManifest {
         data.put("configured_duration_seconds", AppConfig.RUN_DURATION_SECONDS);
         data.put("configured_target_event_days", AppConfig.RUN_TARGET_EVENT_DAYS);
         data.put("configured_max_events", AppConfig.RUN_MAX_EVENTS);
+        data.put("configured_target_generated_messages_per_second",
+                AppConfig.TARGET_GENERATED_MESSAGES_PER_SECOND);
+        data.put("configured_target_ramp_minutes", AppConfig.TARGET_RAMP_MINUTES);
         data.put("generated_events", generatedEvents.get());
         data.put("generated_truths", generatedTruths.get());
         data.put("sim_clock_start_ms", clockStartMs);
