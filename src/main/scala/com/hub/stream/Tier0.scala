@@ -21,7 +21,7 @@ import org.apache.spark.sql.{DataFrame, Row, SparkSession}
 object Tier0 {
 
   private def withConfiguredTrigger(writer: DataStreamWriter[Row]): DataStreamWriter[Row] =
-    Config.getLong("stream.trigger.tier0.seconds", 5L) match {
+    Config.getLong("stream.trigger.tier0.seconds", 0L) match {
       case seconds if seconds > 0 => writer.trigger(Trigger.ProcessingTime(s"$seconds seconds"))
       case _ => writer
     }

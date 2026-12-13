@@ -30,7 +30,7 @@ CRT 把事实、信任和解释分层：
 ```text
 业务事实      Generator + groundtruth       原本发生了什么
 数仓事实      Delta DIM / DWD / DWS         按冻结口径算出了什么
-数据信任      Gate v2 + trust artifacts     数仓结果能不能用
+数据信任      Gate + trust artifacts     数仓结果能不能用
 Agent 解释    Evidence + Facts + LLM        为什么、还缺什么、下一步查什么
 ```
 
@@ -42,16 +42,16 @@ CRT Agent 不能覆盖前三层。它不会重算 Gate、修改 Delta、重跑 A
 Generator
    │
    ├─ content_events ─────► Kafka ─────► ODS/events
-   │                                      ├─ Tier0 流近似
+   │                                      ├─ 流近似
    │                                      └─ 批 DIM/DWD/DWS
    │
    └─ content_groundtruth ► Kafka ─────► ODS/groundtruth
-                                          └─ V-01 归因对账
+                                          └─ 归因对账
 
 DWS + Verify
    │
    ▼
-Gate v2 九条规则
+Gate 九条规则
    ├─ run_manifest
    ├─ partition_status
    └─ gate-report.json / markdown
@@ -330,6 +330,7 @@ crt-agent/src/crt_agent/service/
 
 ## 当前边界
 
+- 不属于行业标准做法，很多选型权衡可能不是合理解，仅提供整体思路参考；
 - 流任务使用 `foreachBatch`，没有 Spark watermark；
 - 分布式计算需自行部署；
 - micro-batch 边界不等于完整事件时间窗口；
@@ -341,7 +342,7 @@ crt-agent/src/crt_agent/service/
 
 ## 当前尚存或未知的问题
 
-- 产出报告可能存在两种说法，即 Gate run 产物完整性 = complete、整个 EvidenceBundle 采集状态 = partial，虽不影响整体判断结果，但易被混淆，它的实际意思是：- Gate、Probe 和 Facts 都正确，只是存在运行时血缘的缺失；
+- 产出报告可能存在两种说法，即 Gate run 产物完整性 = complete、整个 EvidenceBundle 采集状态 = partial，虽不影响整体判断结果，但易被混淆，它的实际意思是：Gate、Probe 和 Facts 都正确，只是存在运行时血缘的缺失；
 - 不同的 LLM 模型的边界和效果不同，尤其注意输出模式和其他未知的支持，本项目 README 指向的示例初次产出采用 deepseek-flash。
 
 ## 验证

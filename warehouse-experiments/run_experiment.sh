@@ -28,8 +28,8 @@ Options:
   --lineage on|off            OpenLineage enabled (default: on).
   --stream-topology MODE      combined | split | ods | tier0 (default: combined).
                               split runs ODS and Tier0 as separate Spark applications.
-  --ods-trigger VALUE         default | N | Ns (default: 5s).
-  --tier0-trigger VALUE       default | N | Ns (default: 5s).
+  --ods-trigger VALUE         default | N | Ns (default: default).
+  --tier0-trigger VALUE       default | N | Ns (default: default).
   --load-mode MODE            concurrent | preload (default: concurrent).
                               preload fills Kafka before starting stream apps.
   --generator-conf KEY=VALUE  Extra Generator config; repeatable.
@@ -87,8 +87,8 @@ TARGET_EVENT_DAYS="${TARGET_EVENT_DAYS:-}"
 MAX_EVENTS="${MAX_EVENTS:-}"
 LINEAGE_ENABLED="${LINEAGE_ENABLED:-true}"
 STREAM_TOPOLOGY="${STREAM_TOPOLOGY:-combined}"
-ODS_TRIGGER="${ODS_TRIGGER:-5s}"
-TIER0_TRIGGER="${TIER0_TRIGGER:-5s}"
+ODS_TRIGGER="${ODS_TRIGGER:-default}"
+TIER0_TRIGGER="${TIER0_TRIGGER:-default}"
 LOAD_MODE="${LOAD_MODE:-concurrent}"
 SPARK_MASTER="${SPARK_MASTER:-local[2]}"
 DRIVER_MEMORY="${DRIVER_MEMORY:-2g}"

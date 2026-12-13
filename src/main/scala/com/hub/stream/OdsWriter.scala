@@ -16,7 +16,7 @@ import org.apache.spark.sql.streaming.{DataStreamWriter, StreamingQuery, Trigger
 object OdsWriter {
 
   private def withConfiguredTrigger(writer: DataStreamWriter[Row]): DataStreamWriter[Row] =
-    Config.getLong("stream.trigger.ods.seconds", 5L) match {
+    Config.getLong("stream.trigger.ods.seconds", 0L) match {
       case seconds if seconds > 0 => writer.trigger(Trigger.ProcessingTime(s"$seconds seconds"))
       case _ => writer
     }

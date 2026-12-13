@@ -92,9 +92,15 @@ object Config {
        |  lake=$lakeRoot,
        |  kafka=$kafkaBootstrap topics=${topicEvents}/${topicTruth},
        |  timezone=$sessionTimeZone shufflePartitions=$shufflePartitions,
-       |  triggers ods=${get("stream.trigger.ods.seconds", "5")}s tier0=${get("stream.trigger.tier0.seconds", "5")}s,
+       |  triggers ods=${triggerLabel("stream.trigger.ods.seconds")} tier0=${triggerLabel("stream.trigger.tier0.seconds")},
        |  redis=$redisHost:$redisPort,
        |  recomputeDays=$recomputeDays,
        |  s3a=${hadoopOptions.keys.mkString(",")}
        |)""".stripMargin
+
+  private def triggerLabel(key: String): String =
+    get(key, "0") match {
+      case "0" => "default"
+      case seconds => s"${seconds}s"
+    }
 }
