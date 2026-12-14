@@ -343,6 +343,7 @@ crt-agent/src/crt_agent/service/
 
 ## Known or Unresolved Issues
 
+- This project uses OpenLineage-spark_2.12 1.55.0 for lineage construction. It is highly likely to encounter an error similar to the following during runtime: `26/12/14 03:11:59 ERROR ContextFactory: Query execution is null: can't emit event for executionId 30`. This issue has also been referenced in the official OpenLineage issues. The known fallback approach is as follows: when `SparkListenerSQLExecutionEnd` is triggered, the `qe` carried by the End event will be read via reflection, which is then used to generate the COMPLETE event along with its inputs and outputs. There is no clear test result yet to confirm whether this fallback mechanism works as expected in the project;
 - A report may distinguish between Gate-run artifact integrity `complete` and the full EvidenceBundle status `partial`. This means Gate, Probe, and Facts are correct while runtime lineage evidence is incomplete;
 - LLM behavior and provider-specific support differ. Output modes and provider capabilities require validation. The initial example referenced by this README used `deepseek-flash`.
 

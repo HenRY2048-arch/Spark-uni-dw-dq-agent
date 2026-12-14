@@ -344,6 +344,7 @@ crt-agent/src/crt_agent/service/
 
 ## 当前尚存或未知的问题
 
+- 本项目血缘构造使用OpenLineage-spark_2.12 1.55.0，运行过程大概率出现类似报错：`26/12/14 03:11:59 ERROR ContextFactory: Query execution is null: can't emit event for executionId 30`，该问题在OL官方issues亦有相关提及，目前了解的兜底方式是：到 `SparkListenerSQLExecutionEnd` 时，会通过反射读取 End 事件携带的 `qe`，用它继续生成 COMPLETE 事件及其 inputs/outputs。项目中是否实际出现了兜底效果，暂时没有得到更明确的测试结果；
 - 产出报告可能存在两种说法，即 Gate run 产物完整性 = complete、整个 EvidenceBundle 采集状态 = partial，虽不影响整体判断结果，但易被混淆，它的实际意思是：Gate、Probe 和 Facts 都正确，只是存在运行时血缘的缺失；
 - 不同的 LLM 模型的边界和效果不同，尤其注意输出模式和其他未知的支持，本项目 README 指向的示例初次产出采用 deepseek-flash。
 
