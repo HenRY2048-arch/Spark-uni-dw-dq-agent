@@ -33,6 +33,7 @@ def build_agent_run_report(
     validation_result: ValidationResult | None = None,
     limitations: Iterable[str] = (),
     errors: Iterable[str] = (),
+    history_case_ids: Iterable[str] = (),
     contract_hash: str | None = None,
 ) -> AgentRunReport:
     """Build a report while preserving the facts/hypotheses authority boundary."""
@@ -107,5 +108,6 @@ def build_agent_run_report(
         limitations=tuple(dict.fromkeys(limitations)),
         errors=tuple(dict.fromkeys(error_items)),
         evidence_refs=tuple(sorted(evidence_refs)),
+        history_case_ids=tuple(sorted(dict.fromkeys(history_case_ids))),
         contract_hash=effective_contract_hash,
     )

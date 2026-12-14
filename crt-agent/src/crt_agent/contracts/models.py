@@ -180,6 +180,7 @@ class AgentRunReport(BaseModel):
     limitations: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
     evidence_refs: tuple[str, ...] = ()
+    history_case_ids: tuple[str, ...] = ()
     contract_hash: str | None = None
     generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     schema_version: str = "agent-run-report-v1"

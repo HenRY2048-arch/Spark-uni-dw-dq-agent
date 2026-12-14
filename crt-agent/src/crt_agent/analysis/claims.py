@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -13,14 +14,20 @@ from crt_agent.contracts.models import (
     FactSheet,
     SkillSelection,
 )
-from crt_agent.evidence.models import EvidenceBundle
+from crt_agent.evidence.models import EvidenceBundle, EvidenceType
 from crt_agent.facts.semantic import SemanticContextBuildResult
-from crt_agent.llm.base import LLMAdapter, LLMOutputTruncatedError
+from crt_agent.llm.base import (
+    LLMAdapter,
+    LLMOutputTruncatedError,
+)
+from crt_agent.memory.tool import HistoryMemoryTool
 
 from .json_output import extract_json_object
 
 if TYPE_CHECKING:
     from .skill_registry import SkillInfo
+
+logger = logging.getLogger(__name__)
 
 
 class ClaimGenerationError(RuntimeError):
@@ -34,6 +41,7 @@ class ClaimGenerationResult(BaseModel):
 
     claims: tuple[AnalysisClaim, ...] = ()
     recommendations: tuple[CheckRecommendation, ...] = ()
+    history_case_ids: tuple[str, ...] = ()
 
 
 class _ClaimDraft(BaseModel):
@@ -59,11 +67,18 @@ class _RecommendationDraft(BaseModel):
 class ClaimGenerator:
     """调用 LLM 生成候选解释，不做门禁判断和事实推导。"""
 
-    def __init__(self, llm: LLMAdapter, *, max_attempts: int = 2) -> None:
+    def __init__(
+        self,
+        llm: LLMAdapter,
+        *,
+        max_attempts: int = 2,
+        history_tool: HistoryMemoryTool | None = None,
+    ) -> None:
         if max_attempts < 1:
             raise ValueError("max_attempts 必须大于等于 1")
         self._llm = llm
         self._max_attempts = max_attempts
+        self._history_tool = history_tool
 
     async def generate(
         self,
@@ -74,6 +89,7 @@ class ClaimGenerator:
         semantic: SemanticContextBuildResult,
         skill_selection: SkillSelection,
         skills: Iterable[SkillInfo] = (),
+        run_id: str = "",
     ) -> ClaimGenerationResult:
         if not skill_selection.selected_skill_ids:
             raise ClaimGenerationError("没有选中 Skill，不能生成候选解释")
@@ -102,20 +118,75 @@ class ClaimGenerator:
             "claims 最多 3 条，recommendations 最多 3 条，每条 statement 最多 240 个字符。"
             "claims 和 recommendations 必须是数组，并严格遵循 response_contract.example。"
         )
+        history_tool = self._history_tool
+        use_tools = history_tool is not None
+        if use_tools:
+            system += (
+                "可选工具 search_history_cases 只用于召回历史案例。"
+                "仅当当前事实仍留下多个合理解释，或历史经验可能避免重复无效检查时调用。"
+                "历史案例只是类比，不是当前 Evidence 或 Fact；"
+                "不得把 history case ID 放入 evidence_refs 或 fact_ids。"
+            )
         user_payload = json.dumps(context, ensure_ascii=False, sort_keys=True)
         last_error: Exception | None = None
         output_budget = 2400
+        used_history_ids: set[str] = set()
+        contract_hash = _single_contract_hash(bundle)
+
+        async def execute_history_tool(name: str, arguments: dict[str, Any]) -> object:
+            if history_tool is None or name != history_tool.definition.name:
+                return {"error": f"Unknown tool: {name}"}
+            result = history_tool.search(
+                arguments,
+                case=case,
+                fact_sheet=fact_sheet,
+                contract_hash=contract_hash,
+                using_run_id=run_id or case.case_id,
+            )
+            cases = result.get("cases")
+            if isinstance(cases, list):
+                for item in cases:
+                    if isinstance(item, dict) and isinstance(item.get("history_case_id"), str):
+                        used_history_ids.add(item["history_case_id"])
+            return result
+
         for attempt in range(1, self._max_attempts + 1):
             feedback = ""
             if last_error is not None:
                 feedback = f"\n上次输出无效，请修正：{last_error}"
             try:
-                text, _, _ = await self._llm.complete(
-                    system,
-                    user_payload + feedback,
-                    max_tokens=output_budget,
-                    json_mode=True,
-                )
+                if use_tools:
+                    assert history_tool is not None
+                    try:
+                        text, _, _ = await self._llm.complete_with_tools(
+                            system,
+                            user_payload + feedback,
+                            (history_tool.definition,),
+                            execute_history_tool,
+                            max_tokens=output_budget,
+                        )
+                    except Exception as exc:
+                        # History is an optional tool. Provider-specific tool-call
+                        # incompatibility must not prevent the normal analysis path.
+                        logger.warning(
+                            "Historical memory tool call failed; falling back to normal "
+                            "analysis: %s",
+                            exc,
+                        )
+                        use_tools = False
+                        text, _, _ = await self._llm.complete(
+                            system,
+                            user_payload + feedback,
+                            max_tokens=output_budget,
+                            json_mode=True,
+                        )
+                else:
+                    text, _, _ = await self._llm.complete(
+                        system,
+                        user_payload + feedback,
+                        max_tokens=output_budget,
+                        json_mode=True,
+                    )
                 payload = extract_json_object(text)
                 raw_claims = payload.get("claims")
                 if not isinstance(raw_claims, list):
@@ -156,6 +227,7 @@ class ClaimGenerator:
                         )
                         for draft in recommendation_drafts
                     ),
+                    history_case_ids=tuple(sorted(used_history_ids)),
                 )
             except LLMOutputTruncatedError as exc:
                 last_error = exc
@@ -165,6 +237,13 @@ class ClaimGenerator:
         raise ClaimGenerationError(
             f"模型在 {self._max_attempts} 次尝试后仍未输出有效 Claim：{last_error}"
         )
+
+
+def _single_contract_hash(bundle: EvidenceBundle) -> str | None:
+    hashes = {
+        item.contract_hash for item in bundle.items_of_type(EvidenceType.GATE) if item.contract_hash
+    }
+    return next(iter(hashes)) if len(hashes) == 1 else None
 
 
 def _build_context(

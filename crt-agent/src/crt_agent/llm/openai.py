@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import os
+from collections.abc import Sequence
 from typing import Any, cast
 
-from .base import LLMAdapter, LLMOutputTruncatedError
+from .base import (
+    LLMAdapter,
+    LLMOutputTruncatedError,
+    ToolDefinition,
+    ToolExecutor,
+)
 
 
 class OpenAIAdapter(LLMAdapter):
@@ -73,3 +80,98 @@ class OpenAIAdapter(LLMAdapter):
             usage.prompt_tokens if usage else 0,
             usage.completion_tokens if usage else 0,
         )
+
+    async def complete_with_tools(
+        self,
+        system: str,
+        user: str,
+        tools: Sequence[ToolDefinition],
+        execute_tool: ToolExecutor,
+        max_tokens: int = 1024,
+    ) -> tuple[str, int, int]:
+        """Run an OpenAI-compatible native function-calling loop."""
+
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        tool_payload = [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": dict(tool.parameters),
+                },
+            }
+            for tool in tools
+        ]
+        prompt_tokens = 0
+        completion_tokens = 0
+        last_text = ""
+
+        for _ in range(5):
+            response = await self._client.chat.completions.create(
+                model=self._model,
+                max_tokens=max_tokens,
+                messages=cast(Any, messages),
+                tools=cast(Any, tool_payload),
+                tool_choice="auto",
+            )
+            usage = response.usage
+            prompt_tokens += usage.prompt_tokens if usage else 0
+            completion_tokens += usage.completion_tokens if usage else 0
+            choice = response.choices[0]
+            if choice.finish_reason == "length":
+                raise LLMOutputTruncatedError("model output reached max_tokens")
+
+            message = choice.message
+            last_text = message.content or ""
+            tool_calls = getattr(message, "tool_calls", None) or ()
+            if not tool_calls:
+                return last_text, prompt_tokens, completion_tokens
+
+            assistant_tool_calls: list[dict[str, Any]] = []
+            for call in tool_calls:
+                function = getattr(call, "function", None)
+                name = getattr(function, "name", "")
+                arguments = getattr(function, "arguments", "{}")
+                assistant_tool_calls.append(
+                    {
+                        "id": call.id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": arguments},
+                    }
+                )
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": last_text or None,
+                    "tool_calls": assistant_tool_calls,
+                }
+            )
+
+            for call in tool_calls:
+                function = getattr(call, "function", None)
+                name = getattr(function, "name", "")
+                raw_arguments = getattr(function, "arguments", "{}")
+                try:
+                    arguments = json.loads(raw_arguments or "{}")
+                    if not isinstance(arguments, dict):
+                        raise ValueError("tool arguments must be an object")
+                    tool_result = await execute_tool(name, arguments)
+                    content = json.dumps(tool_result, ensure_ascii=False, default=str)
+                except Exception as exc:
+                    content = json.dumps(
+                        {"error": f"{type(exc).__name__}: {exc}"},
+                        ensure_ascii=False,
+                    )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": content,
+                    }
+                )
+
+        raise ValueError("model exceeded the native tool-call round limit")

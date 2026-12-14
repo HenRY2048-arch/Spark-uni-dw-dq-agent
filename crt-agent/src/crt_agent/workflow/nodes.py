@@ -37,6 +37,7 @@ from crt_agent.facts.semantic import (
     SemanticContextBuildResult,
     build_semantic_context,
 )
+from crt_agent.memory import HistoryMemoryStore
 from crt_agent.persistence import Database, ObjectStore
 from crt_agent.persistence.agent_models import AgentCaseRecord
 from crt_agent.persistence.agent_repository import (
@@ -96,6 +97,7 @@ class AgentNodes:
         cube_capabilities: tuple[CubeProbeCapability, ...] = (),
         cube_query_generator: CubeProbeQueryGenerator | None = None,
         cube_sample_matcher: CubeProbeSampleMatcher | None = None,
+        history_memory: HistoryMemoryStore | None = None,
     ) -> None:
         # 客户端和连接由外部注入，不放进会被保存到 checkpoint 的 state。
         self.evidence_runtime = evidence_runtime
@@ -107,6 +109,7 @@ class AgentNodes:
         self.cube_client = cube_client
         self.cube_query_generator = cube_query_generator
         self.cube_sample_matcher = cube_sample_matcher
+        self.history_memory = history_memory
         # 只保存 Probe 定义，不执行检查。
         self._probe_definitions = {
             definition.probe_id: definition for definition in probe_definitions
@@ -763,6 +766,7 @@ class AgentNodes:
             semantic=self._semantic_result(state),
             skill_selection=state.skills.selection,
             skills=self.skill_registry.list(),
+            run_id=state.run_id,
         )
         state.analysis = AnalysisState(
             claims=generated.claims,
@@ -770,6 +774,7 @@ class AgentNodes:
             analysis_attempt=state.analysis.analysis_attempt + 1,
             input_fact_revision=state.facts.revision,
             input_bundle_revision=state.evidence.bundle_revision,
+            history_case_ids=generated.history_case_ids,
         )
         return self._finish_node(state, "run_analysis")
 
@@ -808,6 +813,7 @@ class AgentNodes:
             limitations=state.facts.sheet.missing_evidence,
             # 只有 error 进入报告错误，warning 留在运行问题列表。
             errors=tuple(issue.message for issue in state.issues if issue.severity == "error"),
+            history_case_ids=state.analysis.history_case_ids,
         )
         state.report = ReportState(
             draft=report,
@@ -861,6 +867,23 @@ class AgentNodes:
                 bundle_id=bundle.bundle_id,
                 finished=True,
             )
+        if self.history_memory is not None:
+            try:
+                self.history_memory.project_report(
+                    state.report.draft,
+                    bundle,
+                    report_json_ref=json_ref,
+                    source_run_id=state.run_id,
+                )
+            except Exception as exc:
+                state.issues += (
+                    StateIssue(
+                        code="HISTORY_PROJECTION_FAILED",
+                        message=f"历史案例候选投影失败：{exc}",
+                        node="persist_result",
+                        severity=IssueSeverity.WARNING,
+                    ),
+                )
         finished_at = _now()
         state.report.json_ref = json_ref
         state.report.markdown_ref = markdown_ref
@@ -1062,6 +1085,13 @@ def _report_sections(state: CrtAgentState) -> tuple[ReportSection, ...]:
                 items=tuple(
                     f"{recommendation.statement}" for recommendation in report.check_recommendations
                 ),
+            )
+        )
+    if report.history_case_ids:
+        sections.append(
+            ReportSection(
+                title="召回历史案例",
+                items=tuple(report.history_case_ids),
             )
         )
     if report.validation_result is not None:

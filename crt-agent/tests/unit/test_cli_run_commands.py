@@ -60,6 +60,7 @@ def test_run_command_builds_case_and_invokes_service(monkeypatch: Any, tmp_path:
     )
 
     assert result.exit_code == 0, result.output
+    assert result.output.startswith(cli.CRT_AGENT_BANNER)
     case = captured["case"]
     assert isinstance(case, AgentCase)
     assert case.gate_run_id == "gate-1"
@@ -93,8 +94,16 @@ def test_resume_command_invokes_service(monkeypatch: Any) -> None:
     result = CliRunner().invoke(cli.app, ["resume", "run-1"])
 
     assert result.exit_code == 0, result.output
+    assert result.output.startswith(cli.CRT_AGENT_BANNER)
     assert captured["run_id"] == "run-1"
     assert '"status": "completed"' in result.output
+
+
+def test_management_command_does_not_print_agent_banner() -> None:
+    result = CliRunner().invoke(cli.app, ["version"])
+
+    assert result.exit_code == 0, result.output
+    assert cli.CRT_AGENT_BANNER not in result.output
 
 
 def test_cancel_command_handles_missing_checkpoint(monkeypatch: Any) -> None:

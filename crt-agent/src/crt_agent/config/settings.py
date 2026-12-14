@@ -69,6 +69,7 @@ class AppSettings(BaseSettings):
 
     report_output_dir: Path = Path("local/reports")
     skills_dir: Path = Path("skills")
+    history_memory_path: Path = Path("local/history/history.sqlite3")
     log_level: str = "INFO"
 
     def safe_summary(self) -> dict[str, object]:
@@ -98,6 +99,7 @@ class AppSettings(BaseSettings):
             "llm_model": self.llm_model,
             "report_output_dir": str(self.report_output_dir),
             "skills_dir": str(self.skills_dir),
+            "history_memory_path": str(self.history_memory_path),
         }
 
 

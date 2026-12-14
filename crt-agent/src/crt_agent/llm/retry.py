@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+from collections.abc import Sequence
 
-from .base import LLMAdapter
+from .base import LLMAdapter, ToolDefinition, ToolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,47 @@ class RetryingLLMAdapter(LLMAdapter):
                 )
                 logger.warning(
                     "LLM call failed (attempt %d/%d), retrying in %.2fs: %s",
+                    attempt,
+                    self._max_attempts,
+                    delay,
+                    exc,
+                )
+                await asyncio.sleep(delay)
+        assert last_error is not None
+        raise last_error
+
+    async def complete_with_tools(
+        self,
+        system: str,
+        user: str,
+        tools: Sequence[ToolDefinition],
+        execute_tool: ToolExecutor,
+        max_tokens: int = 1024,
+    ) -> tuple[str, int, int]:
+        """Retry native tool loops on the same retriable provider failures."""
+
+        last_error: BaseException | None = None
+        for attempt in range(1, self._max_attempts + 1):
+            try:
+                return await self._inner.complete_with_tools(
+                    system,
+                    user,
+                    tools,
+                    execute_tool,
+                    max_tokens=max_tokens,
+                )
+            except Exception as exc:
+                if not is_retriable(exc):
+                    raise
+                last_error = exc
+                if attempt == self._max_attempts:
+                    break
+                delay = min(
+                    self._base_delay_seconds * (2 ** (attempt - 1)) + self._random.uniform(0, 0.5),
+                    self._max_delay_seconds,
+                )
+                logger.warning(
+                    "LLM tool call failed (attempt %d/%d), retrying in %.2fs: %s",
                     attempt,
                     self._max_attempts,
                     delay,

@@ -213,6 +213,7 @@ class AnalysisState(BaseModel):
     validation_retry_count: int = Field(default=0, ge=0, le=1)
     input_fact_revision: int | None = None
     input_bundle_revision: int | None = None
+    history_case_ids: tuple[str, ...] = ()
 
 
 class ReportState(BaseModel):

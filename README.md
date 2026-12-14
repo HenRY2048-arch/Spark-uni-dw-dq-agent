@@ -2,7 +2,7 @@
 
 # CRT｜CRT Spark Streaming-Batch Unified Data Warehouse Data Quality Gate Diagnosis Agent
 
-**一个面向社媒用户行为的批流一体数仓，以及建立在数据信任链上并提供外部数仓适配层的只读诊断 Agent。**
+**建立在数据信任链上并提供外部数仓适配层的只读诊断 Agent。**
 
 **如果需要进行外部适配，详情说明请阅读 `crt-agent-adapter/README.md`。**
 
@@ -65,6 +65,7 @@ CRT Agent
    ├─ FactSheet
    ├─ Skill + Sufficiency
    ├─ Cube/DuckDB Probe
+   ├─ Historical Case Memory（可选 tool）
    ├─ LLM Claims
    └─ Validated Report
 ```
@@ -107,17 +108,17 @@ assess_sufficiency
 
 Agent 的关键约束：
 
-- Gate、Runtime、Lineage、Semantic、Probe、History 六类证据统一进入 `EvidenceBundle`；
+- Gate、Runtime、Lineage、Semantic、Probe、History 六类证据接口统一进入
+  `EvidenceBundle`；已复核历史案例是独立的 SQLite/FTS5 memory tool，不进入
+  EvidenceBundle；
 - Fact 必须引用具体 Evidence；
 - Probe 原始结果是观察，不直接等于根因；已完成 Probe 会转换为可引用事实；
 - LLM 只生成候选解释和只读检查建议；
-- Query、样本判断和 Claim 使用 Provider JSON mode 与严格响应契约；
-- 机械校验检查引用、数据集权限和禁止动作；
 - LLM 失败时仍保留 facts-only 报告；
 - Markdown 使用业务语言和术语说明，机器引用保留在 JSON；
 - 每个节点有 PostgreSQL checkpoint；
 - 支持 `run / pause / resume / cancel`；
-- 不使用开放 Text2SQL。
+- 支持可选 `search_history_cases` tool，且只在 `run_analysis` 中可用。
 
 ### 受控 Cube Probe
 
@@ -157,16 +158,30 @@ mvn -s RealTime/settings.xml \
 ### 2. 一键运行完整观测
 
 ```bash
+RUN_NAME="observation-normal-$(date +%Y%m%d-%H%M%S)"
+
 TARGET_DT=auto \
 DAYS=3 \
 PROFILE=observation-normal \
+RUN_NAME="$RUN_NAME" \
 infra/scripts/run_observation.sh
 ```
 
 脚本会构建数仓与 Generator，恢复 Kafka、Redis、SeaweedFS、Airflow，随后运行流、
 生成器、批处理、Verify、Gate 和观测产物。
 
-Spark 观察面：
+每次运行都应记录下面三类值，后续 Agent 需要用它们关联同一批数仓证据：
+
+```text
+[observation] pipeline_run_id=<pipeline UUID>
+[observation] resolved target_dt=<完整事件天>
+[GateApp] runId=gate-<id>
+```
+
+`RUN_NAME` 会出现在 Generator manifest 文件名中。建议每次使用新值，避免后续
+无法判断哪些输入、Gate 结果和 lineage 属于同一次运行。
+
+Spark 任务观测：
 
 ```text
 批处理实时 UI    http://localhost:4040
@@ -174,16 +189,13 @@ Spark 观察面：
 已完成任务历史   http://localhost:18080
 ```
 
-History Server 随基础环境启动，批处理、流任务和 spark-shell 的 Event Log
-都会保留 7 天。
-
 需要查询面时，可在数据落盘后启动 Trino：
 
 ```bash
 bash infra/trino/up.sh
 ```
 
-需要受控 Probe 时，启动 Cube：
+启动 Cube：
 
 ```bash
 docker compose \
@@ -194,38 +206,178 @@ docker compose \
 
 ### 3. 配置并运行 Agent
 
+#### 3.1 第一次初始化
+
+Agent 命令从 `crt-agent/` 目录执行，因为 `.env`、Skills、报告目录和
+lineage 相对路径都以这里为工作目录。
+
 ```bash
 cd crt-agent
-cp .env.example .env
+test -f .env || cp .env.example .env
 uv sync --extra llm
 uv run alembic upgrade head
 uv run crt-agent semantic import
 ```
 
-在 `.env` 中填写 SeaweedFS 访问凭据和所需 LLM Provider；离线时可保持
-`CRT_AGENT_LLM_PROVIDER=none`，Agent 仍会输出 facts-only 报告。
+在 `.env` 中填写 SeaweedFS 凭据、PostgreSQL/Trino/Airflow 地址和 LLM Provider。
+`CRT_AGENT_LLM_PROVIDER=none` 时仍会生成 facts-only 报告，但不会生成 LLM Claim，
+也不会使用 history tool。
 
-运行一次完整诊断：
+初始化后可检查不包含密钥的生效配置和 Gate 语义：
 
 ```bash
-uv run crt-agent run \
-  --run-id run-example \
-  --gate-run-id gate-d81d625bd400 \
-  --dt 2026-11-20 \
-  --pipeline-run-id pipeline-xxx \
-  --generator-manifest-path ../RealTime/data_files/run_manifest/observation-xxx.json \
-  --airflow-dag-id crt_daily_batch \
-  --airflow-run-id manual__2026-11-20
+uv run crt-agent --help
+uv run crt-agent run --help
+uv run crt-agent config
+uv run crt-agent semantic status
 ```
 
-常用运行上下文参数：
+`semantic status` 应列出九条 active Gate。`alembic upgrade head` 和
+`semantic import` 通常只在首次初始化、拉取新迁移或修改语义目录后执行。
+
+#### 3.2 标识含义
+
+| 标识 | 含义 | 从哪里来 |
+|---|---|---|
+| `dt` | 要审核的完整事件天 | 完整观测输出中的 `resolved target_dt`，或 `ops/run_manifest.dt` |
+| Gate run ID | 一次 GateApp 执行，格式 `gate-<12位id>` | GateApp 输出、`LATEST GATE run_id=...`、`gate-report.json` |
+| pipeline run ID | 把 Stream、Batch、Verify、Gate 和 lineage 串起来的 UUID | `run_observation.sh` 输出、`lineage/observed/pipeline_run_id=...` |
+| Agent run ID | 一次 Agent 诊断自己的持久化主键 | 由你命名；不传 `--run-id` 时 CLI 自动生成 |
+
+这些 ID 不能互换：
 
 ```text
---spark-application-id       Spark application，可重复
---generator-manifest-path    Generator run manifest
---include-airflow-task-logs  采集有界失败任务日志
---stream-window-json         流事件时间窗口
---focus-finding-id           只分析指定 Gate Finding
+2026-12-15                         dt，不是时间戳
+gate-628c7c07e2c6                  Gate 执行标识
+ac3609b0-58e8-48ac-8663-2ee1015145f2   pipeline 执行标识
+diagnose-20261215-01               Agent 诊断标识，由用户创建
+```
+
+`--gate-run-id` 是必填项。`--pipeline-run-id` 建议始终显式提供；省略时 CLI 会
+退回使用 Gate run ID，通常无法关联本次 observed lineage。
+
+如果不用一键脚本，而是手工分别运行 Batch、Verify 和 Gate，应在同一个 shell
+中先固定一个 pipeline ID，否则每次 `run_warehouse.sh` 都可能生成不同 UUID：
+
+```bash
+export CRT_PIPELINE_RUN_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+echo "$CRT_PIPELINE_RUN_ID"
+```
+
+#### 3.3 找回数仓运行上下文（运行 Agent 直接看3.4）
+
+优先使用完整观测结束时打印的值。如果终端输出已经丢失，可以按下面方式找回。
+
+最近的 pipeline run：
+
+```bash
+cd /path/to/Community_Real_Time
+
+find lineage/observed \
+  -mindepth 1 -maxdepth 1 -type d -name 'pipeline_run_id=*' \
+  -printf '%T@ %f\n' |
+  sort -nr |
+  head -5
+```
+
+保留 `pipeline_run_id=` 后面的 UUID。
+
+最近一次 Gate run 和 `dt`：
+
+```bash
+infra/scripts/run_shell.sh /opt/crt/infra/scripts/observe_warehouse.scala
+```
+
+输出中的 `LATEST GATE run_id=...` 和 `PARTITION STATUS dt=...` 就是所需值。
+也可以在 Trino/DBeaver 中查询：
+
+```sql
+SELECT run_id, dt, max(ts) AS latest_ts
+FROM delta_lake.ops.run_manifest
+GROUP BY run_id, dt
+ORDER BY latest_ts DESC
+LIMIT 10;
+```
+
+对应 pipeline 的 Spark application ID：
+
+```bash
+PIPELINE_RUN_ID=ac3609b0-58e8-48ac-8663-2ee1015145f2
+
+grep -hEo \
+  '"spark_application_id"[[:space:]]*:[[:space:]]*"[^"]+"' \
+  "lineage/observed/pipeline_run_id=$PIPELINE_RUN_ID/components"/*/status.json |
+  sed -E 's/.*"([^"]+)"$/\1/'
+```
+
+最新的 Generator manifest：
+
+```bash
+find RealTime/data_files/run_manifest \
+  -maxdepth 1 -type f -name '*.json' \
+  -printf '%T@ %p\n' |
+  sort -nr |
+  head -5
+```
+
+如果保留了第 2 步的 `RUN_NAME`，也可以直接按名字查找：
+
+```bash
+find RealTime/data_files/run_manifest -name "${RUN_NAME}*.json"
+```
+
+#### 3.4 运行一次 Agent
+
+最小可运行命令如下。`AGENT_RUN_ID` 必须由你提供或由 CLI 自动生成，且不能
+重复执行已经存在的 Run；重新诊断时换一个新的 ID。
+
+```bash
+cd crt-agent
+
+AGENT_RUN_ID="diagnose-$(date +%Y%m%d-%H%M%S)"
+
+uv run crt-agent run \
+  --run-id "$AGENT_RUN_ID" \
+  --gate-run-id gate-<id> \
+  --dt 2026-12-15 \
+  --pipeline-run-id <pipeline-uuid>
+```
+
+#### 3.5 参数解释
+
+```text
+--run-id
+  Agent 诊断主键。省略时自动生成；建议显式命名并保存。
+
+--gate-run-id
+  必填。GateApp 生成的 gate-* 标识，不是 Gate 规则 ID。
+
+--dt
+  必填。批分区和 Gate 的完整事件天，格式 YYYY-MM-DD。
+
+--pipeline-run-id
+  Stream/Batch/Verify/Gate 共用并写入 observed lineage 的 UUID。
+
+--generator-manifest-path
+  Generator 的输入运行清单；省略时 Generator 侧证据会缺失或降级。
+
+--spark-application-id
+  Spark application ID，可重复。通常从同一 pipeline 的 status.json 收集。
+
+--airflow-dag-id / --airflow-run-id
+  仅当 Batch 确实由 Airflow 调度时提供；手工 run_warehouse.sh 或其他调度方式不需要。
+
+--include-airflow-task-logs
+  采集有界失败任务日志；通常与上面的 Airflow 参数一起使用。
+
+--stream-window-json
+  可选的事件时间/处理时间窗口 JSON，不传时不做额外窗口判定。
+
+--focus-finding-id
+  可选 Gate 规则 ID，例如 IV-1-03，可重复；用于把分析范围缩到指定门禁。
+
+--requested-by
+  写入 AgentCase 的请求人标识，默认 cli。
 ```
 
 ### 4. 查看、暂停、恢复与取消
@@ -238,9 +390,55 @@ uv run crt-agent resume <run_id>
 uv run crt-agent cancel <run_id>
 ```
 
-`run_id` 是持久化主键：未完成的审批 Run 必须用 `resume` 来执行上一个仍存 checkpoint 的任务，不能重复执行同一个
-`run` 命令；需要从头重跑时使用新的 `run_id`。报告生成到
-`crt-agent/local/reports/<run_id>/`，属于本地运行产物并已被 Git 忽略。
+`run_id` 是 Agent 自己的持久化主键，不是 Gate run ID。未完成的审批 Run 必须用
+`resume` 从 checkpoint 继续，不能对同一个 ID 再执行一次 `run`；从头重跑时使用
+新的 `run_id`。
+
+如果 `run` 时省略了 `--run-id`，结果 JSON 会返回自动生成的 `run_id`。也可以
+查看最近生成报告的目录名：
+
+```bash
+find local/reports \
+  -mindepth 1 -maxdepth 1 -type d \
+  -printf '%T@ %f\n' |
+  sort -nr |
+  head -10
+```
+
+各命令用途：
+
+```text
+status   只读 PostgreSQL 中的运行状态
+inspect  同时查看 Run、Evidence 索引和 Report 元数据
+pause    请求在当前节点结束后暂停
+resume   从同一个 checkpoint 继续
+cancel   请求在当前节点结束后取消
+```
+
+历史案例管理：
+
+```bash
+uv run crt-agent memory list
+uv run crt-agent memory review <history_case_id> \
+  --status reviewed \
+  --reviewer henry \
+  --summary "人工复核结论"
+uv run crt-agent memory search "未配对消费" --gate-id IV-1-03
+uv run crt-agent memory usage <run_id>
+```
+
+一次新的 Agent run 成功持久化后会自动产生 candidate。旧报告可以使用下面的
+命令补投影：
+
+```bash
+uv run crt-agent memory sync local/reports
+```
+
+`memory usage` 返回该 Agent run 的每次 history tool 调用；空数组表示没有记录到
+调用，也可能表示运行尚未进入分析节点；`returned_count=0` 表示调用但没有兼容案例。
+
+`memory sync` 会按报告里的 `bundle_id` 从 SeaweedFS 恢复证据包，因此重投影旧报告
+前需要先让对象存储可用。
 
 ### 5. Cube Probe 验收
 
@@ -328,7 +526,9 @@ crt-agent/src/crt_agent/service/
 ```
 ## 示例产出
 
-- 本项目初步测试通过的示例见 `runs/case-88d46b55bab54036/reports/run-20261210-probe-v11/report.json` 和 `runs/case-88d46b55bab54036/reports/run-20261210-probe-v11/report.md`
+- 本地完整运行产物位于
+  `crt-agent/local/reports/<run_id>/report.json` 和 `report.md`，目录由 Git
+  忽略；机器可读证据仍以 SeaweedFS Bundle 和 PostgreSQL 索引为准。
 
 ## 当前边界
 
@@ -340,11 +540,18 @@ crt-agent/src/crt_agent/service/
 - V-02 非零可能来自迟到数据和输入窗口变化；
 - Cube 是 Probe 查询面，不是主链真值层；
 - 当前单轮 Probe，`regenerate` 会停止当前查询而不自动重写；
+- 历史案例只有人工 review 后才可召回，本次运行新产生的 candidate 不能用于本次；
+- 原生 history tool 当前由 OpenAI/DeepSeek-compatible adapter 支持；
 - LLM 解释需要人工判断语义质量。
 
 ## 当前尚存或未知的问题
 
-- 本项目血缘构造使用OpenLineage-spark_2.12 1.55.0，运行过程大概率出现类似报错：`26/12/14 03:11:59 ERROR ContextFactory: Query execution is null: can't emit event for executionId 30`，该问题在OL官方issues亦有相关提及，目前了解的兜底方式是：到 `SparkListenerSQLExecutionEnd` 时，会通过反射读取 End 事件携带的 `qe`，用它继续生成 COMPLETE 事件及其 inputs/outputs。项目中是否实际出现了兜底效果，暂时没有得到更明确的测试结果；
+- 本项目使用 OpenLineage Spark 1.55.0。短 SQL execution 可能先完成并从 Spark
+  `SQLExecution` 映射删除，随后 listener 处理 START 时查不到
+  `QueryExecution`，从而出现 `ContextFactory: Query execution is null`。1.55.0
+  已包含 End 事件 `qe` 兜底；本次真实运行的事件统计中确实存在
+  complete-without-start 组，但 COMPLETE 仍携带 inputs/outputs，说明兜底路径生效。
+  该日志仍可能重复出现，不等同于数据执行失败；
 - 产出报告可能存在两种说法，即 Gate run 产物完整性 = complete、整个 EvidenceBundle 采集状态 = partial，虽不影响整体判断结果，但易被混淆，它的实际意思是：Gate、Probe 和 Facts 都正确，只是存在运行时血缘的缺失；
 - 不同的 LLM 模型的边界和效果不同，尤其注意输出模式和其他未知的支持，本项目 README 指向的示例初次产出采用 deepseek-flash。
 

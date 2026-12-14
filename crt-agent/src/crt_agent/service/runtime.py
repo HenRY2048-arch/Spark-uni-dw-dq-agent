@@ -29,6 +29,7 @@ from crt_agent.evidence.factory import EvidenceRuntime, build_evidence_runtime
 from crt_agent.evidence.models import IssueSeverity
 from crt_agent.evidence.store import SeaweedEvidenceStore
 from crt_agent.llm.factory import build_llm_from_settings
+from crt_agent.memory import HistoryMemoryStore, HistoryMemoryTool
 from crt_agent.persistence import build_object_store
 from crt_agent.persistence.agent_models import AgentRunRecord
 from crt_agent.persistence.agent_repository import AgentReportRepository, AgentRunRepository
@@ -56,8 +57,15 @@ async def _open_agent_graph(
         object_store = build_object_store(settings)
         skill_registry = SkillRegistry.discover(settings.skills_dir)
         llm = build_llm_from_settings(settings)
+        history_memory = HistoryMemoryStore(settings.history_memory_path)
         claim_generator = (
-            ClaimGenerator(llm, max_attempts=settings.llm_max_attempts) if llm is not None else None
+            ClaimGenerator(
+                llm,
+                max_attempts=settings.llm_max_attempts,
+                history_tool=HistoryMemoryTool(history_memory),
+            )
+            if llm is not None
+            else None
         )
         cube_query_generator = (
             CubeProbeQueryGenerator(llm, max_attempts=settings.llm_max_attempts)
@@ -80,6 +88,7 @@ async def _open_agent_graph(
             cube_capabilities=CUBE_PROBE_CAPABILITIES,
             cube_query_generator=cube_query_generator,
             cube_sample_matcher=cube_sample_matcher,
+            history_memory=history_memory,
         )
         async with async_postgres_checkpointer_with_migrations(settings) as checkpointer:
             yield (

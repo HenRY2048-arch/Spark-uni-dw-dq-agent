@@ -2,7 +2,7 @@
 
 # CRT | Spark Streaming-Batch Unified Data Warehouse Data Quality Gate Diagnosis Agent
 
-**A batch-stream unified data warehouse for social-media user behavior, paired with a read-only diagnostic Agent built on a data trust chain and an external-warehouse adapter layer.**
+**A read-only diagnostic Agent built on a data trust chain, with an external-warehouse adapter layer.**
 
 **For external warehouse adaptation, see `crt-agent-adapter/README.md`.**
 
@@ -65,6 +65,7 @@ CRT Agent
    ├─ FactSheet
    ├─ Skill + Sufficiency
    ├─ Cube/DuckDB Probe
+   ├─ Historical Case Memory (optional read-only tool)
    ├─ LLM Claims
    └─ Validated Report
 ```
@@ -107,17 +108,17 @@ assess_sufficiency
 
 Key Agent constraints:
 
-- Gate, Runtime, Lineage, Semantic, Probe, and History evidence enter a single `EvidenceBundle`;
+- Gate, Runtime, Lineage, Semantic, Probe, and History evidence interfaces enter
+  a single `EvidenceBundle`; reviewed historical cases are a separate
+  SQLite/FTS5 memory tool and never become current Evidence;
 - every Fact must reference concrete Evidence;
 - raw Probe results are observations, not root causes; completed Probes are converted into citable facts;
 - the LLM generates only candidate explanations and read-only check recommendations;
-- query generation, sample assessment, and Claim generation use provider JSON mode and strict response contracts;
-- mechanical validation checks references, dataset permissions, and forbidden actions;
 - a facts-only report is retained when the LLM fails;
 - Markdown uses business language and terminology explanations, while machine references remain in JSON;
 - every node has a PostgreSQL checkpoint;
 - `run / pause / resume / cancel` are supported;
-- open-ended Text2SQL is not allowed.
+- an optional `search_history_cases` tool is available only inside `run_analysis`.
 
 ### Controlled Cube Probe
 
@@ -158,15 +159,30 @@ mvn -s RealTime/settings.xml \
 ### 2. Run the Complete Observation Pipeline
 
 ```bash
+RUN_NAME="observation-normal-$(date +%Y%m%d-%H%M%S)"
+
 TARGET_DT=auto \
 DAYS=3 \
 PROFILE=observation-normal \
+RUN_NAME="$RUN_NAME" \
 infra/scripts/run_observation.sh
 ```
 
 The script builds the warehouse and Generator, restores Kafka, Redis, SeaweedFS, and Airflow, then runs the stream, Generator, batch layer, Verify, Gate, and observation artifacts.
 
-Spark observation endpoints:
+Record these values from every run; the Agent uses them to bind one consistent set of
+warehouse evidence:
+
+```text
+[observation] pipeline_run_id=<pipeline UUID>
+[observation] resolved target_dt=<complete event day>
+[GateApp] runId=gate-<id>
+```
+
+`RUN_NAME` is embedded in the Generator manifest filename. Use a new value for each
+execution so input, Gate results, and lineage can be correlated later.
+
+Spark task observation:
 
 ```text
 Batch live UI          http://localhost:4040
@@ -174,15 +190,13 @@ Stream live UI         http://localhost:4041
 Completed-task history http://localhost:18080
 ```
 
-The History Server starts with the base environment. Event logs from batch jobs, stream jobs, and spark-shell are retained for seven days.
-
 Start Trino after data has landed when a SQL query surface is needed:
 
 ```bash
 bash infra/trino/up.sh
 ```
 
-Start Cube when controlled Probes are needed:
+Start Cube:
 
 ```bash
 docker compose \
@@ -193,37 +207,182 @@ docker compose \
 
 ### 3. Configure and Run the Agent
 
+#### 3.1 Initial setup
+
+Run Agent commands from `crt-agent/`. Its `.env`, Skills, report directory, and
+relative lineage paths are resolved from that working directory.
+
 ```bash
 cd crt-agent
-cp .env.example .env
+test -f .env || cp .env.example .env
 uv sync --extra llm
 uv run alembic upgrade head
 uv run crt-agent semantic import
 ```
 
-Fill in SeaweedFS credentials and the required LLM provider in `.env`. For offline operation, keep `CRT_AGENT_LLM_PROVIDER=none`; the Agent still produces a facts-only report.
+Configure SeaweedFS credentials, PostgreSQL/Trino/Airflow endpoints, and the LLM
+provider in `.env`. With `CRT_AGENT_LLM_PROVIDER=none`, the Agent still produces a
+facts-only report, but it creates no LLM Claims and cannot use the history tool.
 
-Run a complete diagnosis:
+Check the effective non-secret configuration and Gate semantics:
 
 ```bash
-uv run crt-agent run \
-  --run-id run-example \
-  --gate-run-id gate-d81d625bd400 \
-  --dt 2026-11-20 \
-  --pipeline-run-id pipeline-xxx \
-  --generator-manifest-path ../RealTime/data_files/run_manifest/observation-xxx.json \
-  --airflow-dag-id crt_daily_batch \
-  --airflow-run-id manual__2026-11-20
+uv run crt-agent --help
+uv run crt-agent run --help
+uv run crt-agent config
+uv run crt-agent semantic status
 ```
 
-Common runtime-context options:
+`semantic status` should list all nine active Gates. Normally,
+`alembic upgrade head` and `semantic import` are needed only during initial setup,
+after pulling migrations, or after changing the semantic catalog.
+
+#### 3.2 Identifier meanings
+
+| Identifier | Meaning | Source |
+|---|---|---|
+| `dt` | Complete event day being evaluated | `resolved target_dt` from the observation run, or `ops/run_manifest.dt` |
+| Gate run ID | One GateApp execution, formatted as `gate-<12-char-id>` | GateApp output, `LATEST GATE run_id=...`, or `gate-report.json` |
+| pipeline run ID | UUID linking Stream, Batch, Verify, Gate, and lineage | `run_observation.sh` output or `lineage/observed/pipeline_run_id=...` |
+| Agent run ID | Persistent primary key for one Agent diagnosis | Chosen by you; generated automatically when `--run-id` is omitted |
+
+They are not interchangeable:
 
 ```text
---spark-application-id      Spark application; repeatable
---generator-manifest-path   Generator run manifest
---include-airflow-task-logs Collect bounded failed-task logs
---stream-window-json        Streaming event-time windows
---focus-finding-id          Analyze only a specified Gate Finding
+2026-12-15                            dt; not a timestamp
+gate-628c7c07e2c6                     Gate execution identifier
+ac3609b0-58e8-48ac-8663-2ee1015145f2  pipeline execution identifier
+diagnose-20261215-01                  Agent diagnosis identifier chosen by the user
+```
+
+`--gate-run-id` is required. Always provide `--pipeline-run-id`; when omitted, the
+CLI falls back to the Gate run ID, which normally cannot locate the observed lineage
+for the actual pipeline.
+
+When running Batch, Verify, and Gate manually instead of using the one-shot script,
+fix one pipeline ID in the same shell. Otherwise each `run_warehouse.sh` invocation
+may generate a different UUID:
+
+```bash
+export CRT_PIPELINE_RUN_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+echo "$CRT_PIPELINE_RUN_ID"
+```
+
+#### 3.3 Recover upstream run context (skip to 3.4 to run the Agent)
+
+Prefer the values printed at the end of the complete observation run. If that output
+is no longer available, recover them as follows.
+
+Recent pipeline runs:
+
+```bash
+cd /path/to/Community_Real_Time
+
+find lineage/observed \
+  -mindepth 1 -maxdepth 1 -type d -name 'pipeline_run_id=*' \
+  -printf '%T@ %f\n' |
+  sort -nr |
+  head -5
+```
+
+The UUID is the text after `pipeline_run_id=`.
+
+Recent Gate run and `dt`:
+
+```bash
+infra/scripts/run_shell.sh /opt/crt/infra/scripts/observe_warehouse.scala
+```
+
+Use the values from `LATEST GATE run_id=...` and `PARTITION STATUS dt=...`. You can
+also query them from Trino/DBeaver:
+
+```sql
+SELECT run_id, dt, max(ts) AS latest_ts
+FROM delta_lake.ops.run_manifest
+GROUP BY run_id, dt
+ORDER BY latest_ts DESC
+LIMIT 10;
+```
+
+Spark application IDs associated with that pipeline:
+
+```bash
+PIPELINE_RUN_ID=ac3609b0-58e8-48ac-8663-2ee1015145f2
+
+grep -hEo \
+  '"spark_application_id"[[:space:]]*:[[:space:]]*"[^"]+"' \
+  "lineage/observed/pipeline_run_id=$PIPELINE_RUN_ID/components"/*/status.json |
+  sed -E 's/.*"([^"]+)"$/\1/'
+```
+
+Latest Generator manifest:
+
+```bash
+find RealTime/data_files/run_manifest \
+  -maxdepth 1 -type f -name '*.json' \
+  -printf '%T@ %p\n' |
+  sort -nr |
+  head -5
+```
+
+If you retained `RUN_NAME` from step 2, find it directly:
+
+```bash
+find RealTime/data_files/run_manifest -name "${RUN_NAME}*.json"
+```
+
+#### 3.4 Run one Agent diagnosis
+
+The minimal command is shown below. `AGENT_RUN_ID` is your own persistent run key;
+do not invoke `run` again with an existing ID. Use a new ID for a fresh diagnosis.
+
+```bash
+cd crt-agent
+
+AGENT_RUN_ID="diagnose-$(date +%Y%m%d-%H%M%S)"
+
+uv run crt-agent run \
+  --run-id "$AGENT_RUN_ID" \
+  --gate-run-id gate-<id> \
+  --dt 2026-12-15 \
+  --pipeline-run-id <pipeline-uuid>
+```
+
+#### 3.5 Option descriptions
+
+```text
+--run-id
+  Agent diagnosis key. Auto-generated when omitted; an explicit value is easier to retain.
+
+--gate-run-id
+  Required. GateApp execution ID (gate-*), not a Gate rule ID.
+
+--dt
+  Required. Complete event day for the partition and Gate, formatted YYYY-MM-DD.
+
+--pipeline-run-id
+  UUID shared by Stream, Batch, Verify, Gate, and their observed-lineage files.
+
+--generator-manifest-path
+  Generator input manifest. Omitting it leaves Generator evidence missing or partial.
+
+--spark-application-id
+  Spark application ID; repeatable. Collect these from the pipeline's status.json files.
+
+--airflow-dag-id / --airflow-run-id
+  Only when the batch was actually scheduled by Airflow; not needed for manual run_warehouse.sh or other schedulers.
+
+--include-airflow-task-logs
+  Collect bounded failed-task logs; normally used with the Airflow identifiers above.
+
+--stream-window-json
+  Optional event-time/processing-time window JSON; no extra window assertion when omitted.
+
+--focus-finding-id
+  Optional Gate rule ID such as IV-1-03; repeatable to narrow analysis to selected Gates.
+
+--requested-by
+  Requester recorded in AgentCase; defaults to cli.
 ```
 
 ### 4. Inspect, Pause, Resume, and Cancel
@@ -236,9 +395,61 @@ uv run crt-agent resume <run_id>
 uv run crt-agent cancel <run_id>
 ```
 
-`run_id` is the persistent primary key. A run waiting for approval must be continued with `resume` from its existing checkpoint; do not invoke the same `run` command again. Use a new `run_id` to restart from scratch.
+`run_id` is the Agent's own persistent primary key, not the Gate run ID. Continue a
+run waiting for approval with `resume`; do not invoke `run` again with the same ID.
+Use a new `run_id` for a fresh diagnosis.
 
-Reports are written to `crt-agent/local/reports/<run_id>/` and are local artifacts ignored by Git.
+When `--run-id` is omitted from `run`, the result JSON contains the generated value.
+You can also inspect recent report directory names:
+
+```bash
+find local/reports \
+  -mindepth 1 -maxdepth 1 -type d \
+  -printf '%T@ %f\n' |
+  sort -nr |
+  head -10
+```
+
+Command purposes:
+
+```text
+status   Read-only run status from PostgreSQL
+inspect  Show run, evidence index, and report metadata
+pause    Request a pause after the current node completes
+resume   Continue from the same checkpoint
+cancel   Request cancellation after the current node completes
+```
+
+Reports are written to `crt-agent/local/reports/<run_id>/report.json` and
+`report.md`; they are local artifacts ignored by Git.
+
+Historical case management:
+
+```bash
+uv run crt-agent memory list
+uv run crt-agent memory review <history_case_id> \
+  --status reviewed \
+  --reviewer henry \
+  --summary "Human review conclusion"
+uv run crt-agent memory search "orphan consume" --gate-id IV-1-03
+uv run crt-agent memory usage <run_id>
+```
+
+A successful new Agent run automatically creates a candidate. Old reports can be
+projected explicitly:
+
+```bash
+uv run crt-agent memory sync local/reports
+```
+
+`memory usage` returns every history-tool call made by one Agent run. An empty
+array means no call was recorded, either because the LLM did not call the tool
+or because the run never reached analysis; `returned_count=0` means it called
+the tool but no compatible case was found.
+
+`memory sync` restores each report's EvidenceBundle by `bundle_id` from
+SeaweedFS, so object storage must be available before old reports can be
+reprojected.
 
 ### 5. Cube Probe Acceptance
 
@@ -327,7 +538,10 @@ crt-agent/src/crt_agent/service/
 
 ## Example Output
 
-- A preliminary tested example is available at `runs/case-88d46b55bab54036/reports/run-20261210-probe-v11/report.json` and `runs/case-88d46b55bab54036/reports/run-20261210-probe-v11/report.md`.
+- Local run artifacts are written to
+  `crt-agent/local/reports/<run_id>/report.json` and `report.md`; they are ignored
+  by Git. Machine-readable evidence remains authoritative in SeaweedFS bundles
+  and PostgreSQL indexes.
 
 ## Current Boundaries
 
@@ -339,11 +553,19 @@ crt-agent/src/crt_agent/service/
 - non-zero V-02 differences may come from late data and changing input windows;
 - Cube is a Probe query surface, not the source of truth for the main pipeline;
 - only one Probe round is currently supported; `regenerate` stops the current query and does not rewrite it automatically;
+- historical cases are retrievable only after human review; a candidate produced by the current run cannot be reused by that same run;
+- the native history tool is currently supported by the OpenAI/DeepSeek-compatible adapter;
 - LLM explanations require human assessment of semantic quality.
 
 ## Known or Unresolved Issues
 
-- This project uses OpenLineage-spark_2.12 1.55.0 for lineage construction. It is highly likely to encounter an error similar to the following during runtime: `26/12/14 03:11:59 ERROR ContextFactory: Query execution is null: can't emit event for executionId 30`. This issue has also been referenced in the official OpenLineage issues. The known fallback approach is as follows: when `SparkListenerSQLExecutionEnd` is triggered, the `qe` carried by the End event will be read via reflection, which is then used to generate the COMPLETE event along with its inputs and outputs. There is no clear test result yet to confirm whether this fallback mechanism works as expected in the project;
+- This project uses OpenLineage Spark 1.55.0. A short SQL execution can finish and
+  be removed from Spark's `SQLExecution` map before the listener processes START,
+  producing `ContextFactory: Query execution is null`. Version 1.55.0 includes
+  the End-event `qe` fallback. Real run artifacts contain complete-without-start
+  groups, while their COMPLETE events still carry inputs/outputs, confirming that
+  the fallback path worked. The log may still repeat and does not mean the Spark
+  execution failed;
 - A report may distinguish between Gate-run artifact integrity `complete` and the full EvidenceBundle status `partial`. This means Gate, Probe, and Facts are correct while runtime lineage evidence is incomplete;
 - LLM behavior and provider-specific support differ. Output modes and provider capabilities require validation. The initial example referenced by this README used `deepseek-flash`.
 

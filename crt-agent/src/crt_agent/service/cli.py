@@ -28,10 +28,15 @@ from crt_agent.catalog.semantic_export import (
     render_semantic_catalog_markdown,
 )
 from crt_agent.config import get_settings
-from crt_agent.contracts.models import AgentCase
+from crt_agent.contracts.models import AgentCase, AgentRunReport, FactSheet
 from crt_agent.evidence.models import QualityWindow
+from crt_agent.evidence.store import SeaweedEvidenceStore
 from crt_agent.logging import configure_logging
-from crt_agent.persistence import build_database
+from crt_agent.memory import (
+    HistoryMemoryStore,
+    HistoryMemoryTool,
+)
+from crt_agent.persistence import build_database, build_object_store
 from crt_agent.persistence.agent_repository import (
     AgentEvidenceRepository,
     AgentReportRepository,
@@ -49,7 +54,17 @@ app = typer.Typer(
 )
 console = Console()
 semantic_app = typer.Typer(help="Versioned Gate semantic catalog operations.")
+memory_app = typer.Typer(help="Reviewed historical case memory operations.")
 app.add_typer(semantic_app, name="semantic")
+app.add_typer(memory_app, name="memory")
+CRT_AGENT_BANNER = """\
+█████ █████ █████ ░░░░░ ░███░ ░████ █████ █░░░█ █████
+█▓▓▓▓ █▓▓▓█ ▓████ ░░░░░ █▓▓▓█ █▓▓▓░ █▓▓▓░ █▓░░█ ▓████
+█▒▒░░ █▓▓▓█ ░█▓█░ ░░░░░ █▓░▓█ █░░░░ █░░░░ ██▓░█ ░█▓█░
+█░░░░ ████░ ░░█░░ █████ █████ █░███ ████░ █▓█░█ ░░█░░
+█▒▒░░ █▓▓█░ ░░█░░ ░░░░░ █▓░▓█ █░░▓█ █░░░░ █░▓██ ░░█░░
+█▓▓▓▓ █▓░▓█ ░░█░░ ░░░░░ █▓░▓█ █▓▓▓█ █▓▓▓░ █░░▓█ ░░█░░
+█████ █░░▓█ ░░█░░ ░░░░░ █▓░▓█ ░███░ █████ █░░░█ ░░█░░"""
 _T = TypeVar("_T")
 
 
@@ -175,6 +190,7 @@ def run_agent(
 ) -> None:
     """Create a Case and execute the complete persistent Agent graph."""
 
+    _print_agent_banner()
     effective_run_id = run_id or f"run-{uuid.uuid4().hex[:16]}"
     case = AgentCase(
         trigger_type="gate_run",
@@ -347,6 +363,158 @@ def show_run_status(
     console.print_json(json.dumps(values, ensure_ascii=False, default=str))
 
 
+@memory_app.command("sync")
+def sync_history_cases(
+    path: Annotated[
+        Path | None,
+        typer.Argument(help="Report JSON or directory containing run reports."),
+    ] = None,
+) -> None:
+    """Project completed local reports into candidate history records."""
+
+    settings = get_settings()
+    root = path or settings.report_output_dir
+    reports = sorted(root.rglob("report.json")) if root.is_dir() else [root]
+    if not reports:
+        raise typer.BadParameter(f"no report.json found under {root}")
+    history = HistoryMemoryStore(settings.history_memory_path)
+    evidence_store = SeaweedEvidenceStore(build_object_store(settings))
+
+    async def project_all() -> list[dict[str, object]]:
+        projected: list[dict[str, object]] = []
+        for report_path in reports:
+            report = AgentRunReport.model_validate_json(report_path.read_text(encoding="utf-8"))
+            bundle = await evidence_store.load(report.bundle_id)
+            summary = history.project_report(
+                report,
+                bundle,
+                report_json_ref=str(report_path.resolve()),
+                source_run_id=report_path.parent.name,
+            )
+            projected.append(
+                {
+                    "history_case_id": summary.history_case_id,
+                    "source_case_id": summary.source_case_id,
+                    "status": summary.resolution_status,
+                }
+            )
+        return projected
+
+    console.print_json(json.dumps(_execute_async(project_all()), ensure_ascii=False, default=str))
+
+
+@memory_app.command("list")
+def list_history_cases(
+    limit: Annotated[int, typer.Option("--limit", min=1, max=500)] = 50,
+) -> None:
+    """List candidate and reviewed historical cases."""
+
+    store = HistoryMemoryStore(get_settings().history_memory_path)
+    console.print_json(
+        json.dumps(
+            [item.model_dump(mode="json") for item in store.list_cases(limit=limit)],
+            ensure_ascii=False,
+            default=str,
+        )
+    )
+
+
+@memory_app.command("review")
+def review_history_case(
+    history_case_id: Annotated[str, typer.Argument(help="Persistent history case ID.")],
+    status: Annotated[
+        str,
+        typer.Option(
+            "--status",
+            help="reviewed|root_cause_confirmed|fix_verified|rejected|superseded",
+        ),
+    ],
+    reviewer: Annotated[str, typer.Option("--reviewer")],
+    summary: Annotated[str, typer.Option("--summary")] = "",
+    root_cause: Annotated[str | None, typer.Option("--root-cause")] = None,
+    useful_check: Annotated[
+        list[str] | None,
+        typer.Option("--useful-check", help="Reviewed read-only check; repeatable."),
+    ] = None,
+    eliminated_hypothesis: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--eliminated-hypothesis",
+            help="Hypothesis excluded by reviewed evidence; repeatable.",
+        ),
+    ] = None,
+) -> None:
+    """Apply a human review decision to one candidate history case."""
+
+    store = HistoryMemoryStore(get_settings().history_memory_path)
+    summary_record = store.review(
+        history_case_id,
+        status=status,  # type: ignore[arg-type]
+        reviewer=reviewer,
+        summary=summary,
+        root_cause=root_cause,
+        useful_checks=tuple(useful_check or ()),
+        eliminated_hypotheses=tuple(eliminated_hypothesis or ()),
+    )
+    console.print_json(
+        json.dumps(summary_record.model_dump(mode="json"), ensure_ascii=False, default=str)
+    )
+
+
+@memory_app.command("search")
+def search_history_cases(
+    query: Annotated[str, typer.Argument(help="Textual diagnostic intent.")],
+    gate_id: Annotated[
+        list[str] | None,
+        typer.Option("--gate-id", help="Gate filter; repeatable."),
+    ] = None,
+    fact_type: Annotated[
+        list[str] | None,
+        typer.Option("--fact-type", help="Fact type filter; repeatable."),
+    ] = None,
+    max_cases: Annotated[int, typer.Option("--max-cases", min=1, max=3)] = 3,
+) -> None:
+    """Search reviewed memory without invoking an LLM."""
+
+    store = HistoryMemoryStore(get_settings().history_memory_path)
+    dummy_case = AgentCase(
+        case_id="cli-history-search",
+        trigger_type="manual",
+        target_dt=date(1970, 1, 1),
+        gate_run_id="manual",
+    )
+    tool = HistoryMemoryTool(store)
+    result = tool.search(
+        {
+            "query": query,
+            "gate_ids": list(gate_id or ()),
+            "fact_types": list(fact_type or ()),
+            "max_cases": max_cases,
+        },
+        case=dummy_case,
+        fact_sheet=FactSheet(),
+        contract_hash=None,
+        using_run_id="cli-history-search",
+    )
+    console.print_json(json.dumps(result, ensure_ascii=False, default=str))
+
+
+@memory_app.command("usage")
+def show_history_usage(
+    run_id: Annotated[str, typer.Argument(help="Agent run ID.")],
+) -> None:
+    """Show every history-tool call made by one Agent run."""
+
+    store = HistoryMemoryStore(get_settings().history_memory_path)
+    console.print_json(
+        json.dumps(
+            [item.model_dump(mode="json") for item in store.list_usage(run_id)],
+            ensure_ascii=False,
+            default=str,
+        )
+    )
+
+
 @app.command("resume")
 def resume_agent(
     run_id: Annotated[str, typer.Argument(help="Persistent Agent run ID.")],
@@ -364,6 +532,7 @@ def resume_agent(
 ) -> None:
     """Resume an incomplete Agent run from its PostgreSQL checkpoint."""
 
+    _print_agent_banner()
     state = _execute_async(
         resume_run(
             get_settings(),
@@ -470,6 +639,18 @@ def _execute_async(awaitable: Coroutine[object, object, _T]) -> _T:
     except Exception as exc:
         console.print(f"CRT Agent failed: {type(exc).__name__}: {exc}")
         raise typer.Exit(code=1) from exc
+
+
+def _print_agent_banner() -> None:
+    """Print the monochrome Agent signature when execution starts."""
+
+    console.print(
+        CRT_AGENT_BANNER,
+        style="grey70",
+        highlight=False,
+        markup=False,
+        soft_wrap=True,
+    )
 
 
 def _print_state_summary(state: CrtAgentState) -> None:

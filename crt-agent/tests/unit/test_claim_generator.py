@@ -16,6 +16,7 @@ from crt_agent.evidence.models import (
     EvidenceType,
 )
 from crt_agent.facts.semantic import SemanticContextBuildResult
+from crt_agent.llm.base import ToolDefinition
 
 
 class FakeLLM:
@@ -42,6 +43,52 @@ class FakeLLM:
         self.user_prompts.append(user)
         self.json_modes.append(json_mode)
         return response, len(system) + len(user), len(response)
+
+
+class FakeToolLLM(FakeLLM):
+    async def complete_with_tools(
+        self,
+        system: str,
+        user: str,
+        tools: object,
+        execute_tool: object,
+        max_tokens: int = 1024,
+    ) -> tuple[str, int, int]:
+        _ = (system, tools, max_tokens)
+        result = await execute_tool(  # type: ignore[operator]
+            "search_history_cases",
+            {"query": "跨会话 enter", "max_cases": 1},
+        )
+        assert result["cases"][0]["history_case_id"] == "history-1"
+        return (
+            json.dumps(
+                {
+                    "claims": [
+                        {
+                            "kind": "hypothesis",
+                            "statement": "可能是 session 键错配",
+                            "evidence_refs": ["ev-gate"],
+                            "fact_ids": ["fact-1"],
+                        }
+                    ],
+                    "recommendations": [],
+                },
+                ensure_ascii=False,
+            ),
+            len(user),
+            10,
+        )
+
+
+class FakeHistoryTool:
+    definition = ToolDefinition(
+        name="search_history_cases",
+        description="search history",
+        parameters={"type": "object"},
+    )
+
+    def search(self, *_: object, **__: object) -> dict[str, object]:
+        return {"cases": [{"history_case_id": "history-1"}]}
 
 
 async def test_claim_generator_returns_structured_claims() -> None:
@@ -127,32 +174,17 @@ async def test_claim_generator_raises_after_invalid_attempts() -> None:
         await _generate(llm)
 
 
-async def _generate(llm: FakeLLM) -> Any:
-    item = EvidenceItem.build(
-        evidence_type=EvidenceType.GATE,
-        subtype="finding",
-        authority=EvidenceAuthority.GATE_AUTHORITATIVE,
-        source_system="crt-gate",
-        source_key="gate-1:IV-1-03",
-        summary="IV-1-03 blocked",
-        payload={},
-        scope=EvidenceScope(case_id="case-1", dt="2026-11-20"),
+async def test_claim_generator_tracks_history_tool_usage() -> None:
+    llm = FakeToolLLM([])
+    item = _evidence_item()
+    fact = _gate_fact(item)
+    generator = ClaimGenerator(
+        llm,  # type: ignore[arg-type]
+        history_tool=FakeHistoryTool(),  # type: ignore[arg-type]
     )
-    fact = Fact(
-        fact_id="fact-1",
-        fact_type="gate_status",
-        statement="IV-1-03 blocked",
-        evidence_refs=(item.evidence_id,),
-        gate_ids=("IV-1-03",),
-    )
-    generator = ClaimGenerator(llm)  # type: ignore[arg-type]
-    return await generator.generate(
-        case=AgentCase(
-            case_id="case-1",
-            trigger_type="gate_run",
-            target_dt=date(2026, 11, 20),
-            gate_run_id="gate-1",
-        ),
+
+    result = await generator.generate(
+        case=_case(),
         bundle=EvidenceBundle(
             bundle_id="bundle-0123456789abcdef01234567",
             case_id="case-1",
@@ -165,4 +197,60 @@ async def _generate(llm: FakeLLM) -> Any:
         fact_sheet=FactSheet(confirmed_facts=(fact,), evidence_refs=(item.evidence_id,)),
         semantic=SemanticContextBuildResult(context=SemanticContext()),
         skill_selection=SkillSelection(selected_skill_ids=("skill-1",)),
+        run_id="run-1",
+    )
+
+    assert result.history_case_ids == ("history-1",)
+
+
+async def _generate(llm: FakeLLM) -> Any:
+    item = _evidence_item()
+    fact = _gate_fact(item)
+    generator = ClaimGenerator(llm)  # type: ignore[arg-type]
+    return await generator.generate(
+        case=_case(),
+        bundle=EvidenceBundle(
+            bundle_id="bundle-0123456789abcdef01234567",
+            case_id="case-1",
+            collection_id="collection-1",
+            status="complete",
+            items=(item,),
+            coverage=(),
+            issues=(),
+        ),
+        fact_sheet=FactSheet(confirmed_facts=(fact,), evidence_refs=(item.evidence_id,)),
+        semantic=SemanticContextBuildResult(context=SemanticContext()),
+        skill_selection=SkillSelection(selected_skill_ids=("skill-1",)),
+    )
+
+
+def _evidence_item() -> EvidenceItem:
+    return EvidenceItem.build(
+        evidence_type=EvidenceType.GATE,
+        subtype="finding",
+        authority=EvidenceAuthority.GATE_AUTHORITATIVE,
+        source_system="crt-gate",
+        source_key="gate-1:IV-1-03",
+        summary="IV-1-03 blocked",
+        payload={},
+        scope=EvidenceScope(case_id="case-1", dt="2026-11-20"),
+    )
+
+
+def _gate_fact(item: EvidenceItem) -> Fact:
+    return Fact(
+        fact_id="fact-1",
+        fact_type="gate_status",
+        statement="IV-1-03 blocked",
+        evidence_refs=(item.evidence_id,),
+        gate_ids=("IV-1-03",),
+    )
+
+
+def _case() -> AgentCase:
+    return AgentCase(
+        case_id="case-1",
+        trigger_type="gate_run",
+        target_dt=date(2026, 11, 20),
+        gate_run_id="gate-1",
     )
