@@ -428,7 +428,7 @@ uv run crt-agent memory usage <run_id>
 ```
 
 一次新的 Agent run 成功持久化后会自动产生 candidate。旧报告可以使用下面的
-命令补投影：
+命令补一次：
 
 ```bash
 uv run crt-agent memory sync local/reports
@@ -524,11 +524,6 @@ crt-agent/src/crt_agent/analysis/
 crt-agent/src/crt_agent/workflow/
 crt-agent/src/crt_agent/service/
 ```
-## 示例产出
-
-- 本地完整运行产物位于
-  `crt-agent/local/reports/<run_id>/report.json` 和 `report.md`，目录由 Git
-  忽略；机器可读证据仍以 SeaweedFS Bundle 和 PostgreSQL 索引为准。
 
 ## 当前边界
 
