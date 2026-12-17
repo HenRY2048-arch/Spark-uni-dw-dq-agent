@@ -559,13 +559,12 @@ crt-agent/src/crt_agent/service/
 
 ## Known or Unresolved Issues
 
-- This project uses OpenLineage Spark 1.55.0. A short SQL execution can finish and
+- This project uses OpenLineage Spark 1.55.0. A short SQL execution may finish and
   be removed from Spark's `SQLExecution` map before the listener processes START,
-  producing `ContextFactory: Query execution is null`. Version 1.55.0 includes
-  the End-event `qe` fallback. Real run artifacts contain complete-without-start
-  groups, while their COMPLETE events still carry inputs/outputs, confirming that
-  the fallback path worked. The log may still repeat and does not mean the Spark
-  execution failed;
+  causing `ContextFactory: Query execution is null`; this is an issue that has
+  appeared in the official Issues. Version 1.55.0 includes the End-event `qe`
+  fallback; in many tests, complete-without-start groups do exist, but COMPLETE
+  still carries inputs/outputs, confirming that the fallback path works;
 - A report may distinguish between Gate-run artifact integrity `complete` and the full EvidenceBundle status `partial`. This means Gate, Probe, and Facts are correct while runtime lineage evidence is incomplete;
 - LLM behavior and provider-specific support differ. Output modes and provider capabilities require validation. The initial example referenced by this README used `deepseek-flash`.
 

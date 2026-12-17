@@ -541,12 +541,7 @@ crt-agent/src/crt_agent/service/
 
 ## 当前尚存或未知的问题
 
-- 本项目使用 OpenLineage Spark 1.55.0。短 SQL execution 可能先完成并从 Spark
-  `SQLExecution` 映射删除，随后 listener 处理 START 时查不到
-  `QueryExecution`，从而出现 `ContextFactory: Query execution is null`。1.55.0
-  已包含 End 事件 `qe` 兜底；本次真实运行的事件统计中确实存在
-  complete-without-start 组，但 COMPLETE 仍携带 inputs/outputs，说明兜底路径生效。
-  该日志仍可能重复出现，不等同于数据执行失败；
+- 本项目使用 OpenLineage Spark 1.55.0。短 SQL execution 可能先完成并从 Spark `SQLExecution` 映射删除，随后 listener 处理 START 时查不到 `QueryExecution`，从而出现 `ContextFactory: Query execution is null`，属于官方 Issues 中出现过的问题。1.55.0 已包含 End 事件 `qe` 兜底；在不少测试中确实存在 complete-without-start 组，但 COMPLETE 仍携带 inputs/outputs，说明兜底路径生效。
 - 产出报告可能存在两种说法，即 Gate run 产物完整性 = complete、整个 EvidenceBundle 采集状态 = partial，虽不影响整体判断结果，但易被混淆，它的实际意思是：Gate、Probe 和 Facts 都正确，只是存在运行时血缘的缺失；
 - 不同的 LLM 模型的边界和效果不同，尤其注意输出模式和其他未知的支持，本项目 README 指向的示例初次产出采用 deepseek-flash。
 
