@@ -1127,7 +1127,7 @@ def _report_type_label(value: str) -> str:
     return {
         "facts_only": "仅展示已确认事实",
         "analysis": "已确认事实与候选解释",
-        "partial": "部分分析，核心解释未通过检查",
+        "partial": "部分分析结果，部分候选内容未通过检查",
         "failed": "系统诊断失败",
     }.get(value, value)
 

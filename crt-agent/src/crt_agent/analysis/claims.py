@@ -5,12 +5,15 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from crt_agent.contracts.models import (
+    CHECK_TYPES,
     AgentCase,
     AnalysisClaim,
     CheckRecommendation,
+    CheckTarget,
+    CheckType,
     FactSheet,
     SkillSelection,
 )
@@ -22,6 +25,13 @@ from crt_agent.llm.base import (
 )
 from crt_agent.memory.tool import HistoryMemoryTool
 
+from .check_targets import (
+    CHECK_TYPE_DESCRIPTIONS,
+    CHECK_TYPE_LABELS,
+    collect_allowed_check_targets,
+    render_check_statement,
+    validate_check_target,
+)
 from .json_output import extract_json_object
 
 if TYPE_CHECKING:
@@ -58,10 +68,18 @@ class _ClaimDraft(BaseModel):
 class _RecommendationDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    statement: str
+    check_type: CheckType
+    target: CheckTarget
+    rationale: str = Field(min_length=1, max_length=240)
     evidence_refs: list[str] = Field(default_factory=list)
     fact_ids: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def require_target(self) -> _RecommendationDraft:
+        if not self.target.has_target():
+            raise ValueError("recommendation target 至少需要包含一个可解析的标识")
+        return self
 
 
 class ClaimGenerator:
@@ -94,6 +112,7 @@ class ClaimGenerator:
         if not skill_selection.selected_skill_ids:
             raise ClaimGenerationError("没有选中 Skill，不能生成候选解释")
 
+        allowed_check_targets = collect_allowed_check_targets(bundle, fact_sheet)
         context = _build_context(
             case=case,
             bundle=bundle,
@@ -101,21 +120,29 @@ class ClaimGenerator:
             semantic=semantic,
             skill_selection=skill_selection,
             skills=skills,
+            allowed_check_targets=allowed_check_targets,
         )
         system = (
             "你是 CRT 数仓诊断分析器。"
             "FactSheet 中的内容是已确认事实，不能改写或新增。"
             "你只能输出候选解释或评估，不能声称已确认根因。"
             "所有 evidence_refs 和 fact_ids 必须来自输入。"
-            "检查建议只能提出只读核验，不能提出重跑、修复、补数或修改状态。"
+            "recommendations 只能选择已定义的只读 check_type，不能自由编写执行动作，"
+            "也不能输出 statement 字段。"
+            "每条 recommendation 必须包含 check_type、target、rationale、evidence_refs、"
+            "fact_ids 和 limitations。"
+            "target 只能使用 allowed_check_targets 中出现的标识，且至少填写一个字段。"
             "如果输入中存在 probe_result、probe_distribution、probe_semantic_match 或 probe_approval 事实，"
             "必须优先纳入解释，不得建议重复执行已经完成的 Probe 检查。"
-            "面向不熟悉物理表字段的读者，使用业务语言；不要机械复制原始字段名、英文缩写或长 ID。"
+            "面向不熟悉物理表字段的读者，claim.statement 和 recommendation.rationale "
+            "使用业务语言，不要机械复制原始字段名、英文缩写或长 ID；"
+            "但 target 中必须保留 allowed_check_targets 给出的可解析标识，不要编造。"
             "首次出现“未配对消费记录”“实际血缘”等专业术语时，必须在同一句中用通俗中文解释。"
             "先输出事实评估，再输出候选假设；建议只能针对现有 Probe 仍无法回答的剩余不确定性。"
             "只输出一个 JSON 对象，不得输出 Markdown 代码块、前后说明或推理过程。"
             "顶层字段必须且仅可为 claims 和 recommendations。"
-            "claims 最多 3 条，recommendations 最多 3 条，每条 statement 最多 240 个字符。"
+            "claims 最多 3 条，recommendations 最多 3 条；"
+            "claim.statement 和 recommendation.rationale 各最多 240 个字符。"
             "claims 和 recommendations 必须是数组，并严格遵循 response_contract.example。"
         )
         history_tool = self._history_tool
@@ -204,8 +231,13 @@ class ClaimGenerator:
                 ]
                 if any(len(draft.statement) > 240 for draft in claim_drafts):
                     raise ValueError("claim statement 最多允许 240 个字符")
-                if any(len(draft.statement) > 240 for draft in recommendation_drafts):
-                    raise ValueError("recommendation statement 最多允许 240 个字符")
+                for draft in recommendation_drafts:
+                    target_errors = validate_check_target(
+                        draft.target,
+                        allowed_check_targets,
+                    )
+                    if target_errors:
+                        raise ValueError("；".join(target_errors))
                 return ClaimGenerationResult(
                     claims=tuple(
                         AnalysisClaim(
@@ -220,7 +252,14 @@ class ClaimGenerator:
                     ),
                     recommendations=tuple(
                         CheckRecommendation(
-                            statement=draft.statement,
+                            check_type=draft.check_type,
+                            target=draft.target,
+                            rationale=draft.rationale,
+                            statement=render_check_statement(
+                                draft.check_type,
+                                draft.target,
+                                draft.rationale,
+                            ),
                             evidence_refs=tuple(draft.evidence_refs),
                             fact_ids=tuple(draft.fact_ids),
                             limitations=tuple(draft.limitations),
@@ -254,6 +293,7 @@ def _build_context(
     semantic: SemanticContextBuildResult,
     skill_selection: SkillSelection,
     skills: Iterable[SkillInfo],
+    allowed_check_targets: CheckTarget,
 ) -> dict[str, Any]:
     facts = (*fact_sheet.confirmed_facts, *fact_sheet.conflicts)
     fact_ids = [fact.fact_id for fact in facts]
@@ -307,6 +347,7 @@ def _build_context(
         "selected_skills": selected_skills,
         "allowed_fact_ids": fact_ids,
         "allowed_evidence_ids": sorted(evidence_ids),
+        "allowed_check_targets": allowed_check_targets.model_dump(mode="json"),
         "response_contract": _claim_response_contract(),
         "evidence_summaries": [
             {
@@ -330,7 +371,18 @@ def _claim_response_contract() -> dict[str, Any]:
         "max_claims": 3,
         "max_recommendations": 3,
         "max_statement_chars": 240,
+        "max_rationale_chars": 240,
         "allowed_claim_kinds": ["hypothesis", "assessment"],
+        "allowed_check_types": list(CHECK_TYPES),
+        "check_type_descriptions": CHECK_TYPE_LABELS,
+        "check_type_guidance": CHECK_TYPE_DESCRIPTIONS,
+        "check_target_fields": [
+            "gate_ids",
+            "dataset_ids",
+            "metric_ids",
+            "component_ids",
+            "window_names",
+        ],
         "claim_fields": [
             "kind",
             "statement",
@@ -340,7 +392,9 @@ def _claim_response_contract() -> dict[str, Any]:
             "confidence",
         ],
         "recommendation_fields": [
-            "statement",
+            "check_type",
+            "target",
+            "rationale",
             "evidence_refs",
             "fact_ids",
             "limitations",
@@ -358,7 +412,9 @@ def _claim_response_contract() -> dict[str, Any]:
             ],
             "recommendations": [
                 {
-                    "statement": "只读核对 orphan leave 的 session 和 item 键分布",
+                    "check_type": "inspect_record",
+                    "target": {"gate_ids": ["IV-1-03"]},
+                    "rationale": "核对 orphan leave 的会话键分布",
                     "evidence_refs": ["ev-gate-example"],
                     "fact_ids": ["fact-example"],
                     "limitations": [],

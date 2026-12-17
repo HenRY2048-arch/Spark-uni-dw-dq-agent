@@ -122,7 +122,9 @@ async def test_claim_generator_returns_structured_claims() -> None:
     contract = context["response_contract"]
     assert contract["top_level_fields"] == ["claims", "recommendations"]
     assert contract["allowed_claim_kinds"] == ["hypothesis", "assessment"]
+    assert "check_type" in contract["recommendation_fields"]
     assert contract["example"]["claims"][0]["kind"] == "hypothesis"
+    assert "statement" not in contract["example"]["recommendations"][0]
     assert llm.json_modes == [True]
     assert context["glossary"]["未配对消费记录"].startswith("用户离开内容时")
 
@@ -152,7 +154,9 @@ async def test_claim_generator_parses_read_only_recommendations() -> None:
             ],
             "recommendations": [
                 {
-                    "statement": "检查 orphan leave 的会话键分布",
+                    "check_type": "inspect_record",
+                    "target": {"gate_ids": ["IV-1-03"]},
+                    "rationale": "核对 orphan leave 的会话键分布",
                     "evidence_refs": ["ev-gate"],
                     "fact_ids": ["fact-1"],
                 }
@@ -164,7 +168,62 @@ async def test_claim_generator_parses_read_only_recommendations() -> None:
     result = await _generate(FakeLLM([response]))
 
     assert len(result.recommendations) == 1
-    assert result.recommendations[0].evidence_refs == ("ev-gate",)
+    recommendation = result.recommendations[0]
+    assert recommendation.check_type == "inspect_record"
+    assert recommendation.target.gate_ids == ("IV-1-03",)
+    assert recommendation.rationale == "核对 orphan leave 的会话键分布"
+    assert recommendation.evidence_refs == ("ev-gate",)
+    assert recommendation.statement.startswith("只读抽查明细记录")
+
+
+async def test_claim_generator_retries_invalid_check_type() -> None:
+    invalid = json.dumps(
+        {
+            "claims": [
+                {
+                    "kind": "assessment",
+                    "statement": "证据不足以确认根因",
+                    "evidence_refs": ["ev-gate"],
+                }
+            ],
+            "recommendations": [
+                {
+                    "check_type": "rerun_gate",
+                    "target": {"gate_ids": ["IV-1-03"]},
+                    "rationale": "重新运行门禁",
+                    "evidence_refs": ["ev-gate"],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    valid = json.dumps(
+        {
+            "claims": [
+                {
+                    "kind": "assessment",
+                    "statement": "证据不足以确认根因",
+                    "evidence_refs": ["ev-gate"],
+                }
+            ],
+            "recommendations": [
+                {
+                    "check_type": "inspect_record",
+                    "target": {"gate_ids": ["IV-1-03"]},
+                    "rationale": "核对孤儿消费记录",
+                    "evidence_refs": ["ev-gate"],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    llm = FakeLLM([invalid, valid])
+
+    result = await _generate(llm)
+
+    assert llm.calls == 2
+    assert "check_type" in llm.user_prompts[1]
+    assert result.recommendations[0].check_type == "inspect_record"
 
 
 async def test_claim_generator_raises_after_invalid_attempts() -> None:

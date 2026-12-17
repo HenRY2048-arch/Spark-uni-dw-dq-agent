@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, date, datetime
-from typing import Any, Literal
+from typing import Any, Literal, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -131,12 +131,57 @@ class AnalysisClaim(BaseModel):
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
+CheckType: TypeAlias = Literal[
+    "inspect_record",
+    "compare_values",
+    "inspect_event_chain",
+    "inspect_lineage",
+    "inspect_runtime_status",
+]
+
+CHECK_TYPES: tuple[CheckType, ...] = (
+    "inspect_record",
+    "compare_values",
+    "inspect_event_chain",
+    "inspect_lineage",
+    "inspect_runtime_status",
+)
+
+
+class CheckTarget(BaseModel):
+    """Structured scope for a bounded read-only check recommendation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    gate_ids: tuple[str, ...] = ()
+    dataset_ids: tuple[str, ...] = ()
+    metric_ids: tuple[str, ...] = ()
+    component_ids: tuple[str, ...] = ()
+    window_names: tuple[str, ...] = ()
+
+    def has_target(self) -> bool:
+        """Return whether at least one structured target identifier is present."""
+
+        return any(
+            (
+                self.gate_ids,
+                self.dataset_ids,
+                self.metric_ids,
+                self.component_ids,
+                self.window_names,
+            )
+        )
+
+
 class CheckRecommendation(BaseModel):
-    """A bounded read-only follow-up suggested by the analysis layer."""
+    """A bounded read-only follow-up with a closed, structured action type."""
 
     model_config = ConfigDict(frozen=True)
 
     recommendation_id: str = Field(default_factory=lambda: _new_id("recommendation"))
+    check_type: CheckType | None = None
+    target: CheckTarget = Field(default_factory=CheckTarget)
+    rationale: str = ""
     statement: str
     evidence_refs: tuple[str, ...]
     fact_ids: tuple[str, ...] = ()
@@ -151,6 +196,7 @@ class ValidationResult(BaseModel):
     passed: bool
     errors: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    invalid_item_ids: tuple[str, ...] = ()
     evidence_refs_checked: tuple[str, ...] = ()
     dataset_ids_checked: tuple[str, ...] = ()
     actions_checked: tuple[str, ...] = ()

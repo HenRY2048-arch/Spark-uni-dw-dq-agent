@@ -46,32 +46,62 @@ def build_agent_run_report(
         *fact_sheet.conflicts,
     )
 
-    report_type: ReportType
-    authority: ReportAuthority
+    validation_failed = validation_result is not None and not validation_result.passed
+    invalid_item_ids = (
+        set(validation_result.invalid_item_ids)
+        if validation_result is not None and validation_failed
+        else set()
+    )
+    accepted_claims: tuple[AnalysisClaim, ...]
     accepted_recommendations: tuple[CheckRecommendation, ...]
-    if claims and validation_result is not None and not validation_result.passed:
-        report_type = "partial"
-        authority = "facts_only"
-        accepted_claims: tuple[AnalysisClaim, ...] = ()
-        accepted_recommendations = ()
-        error_items.append("候选解释未通过机械校验，已降级为事实报告。")
-    elif claims and validation_result is not None and validation_result.passed:
-        report_type = "analysis"
-        authority = "facts_and_hypotheses"
+
+    if validation_failed:
+        if invalid_item_ids:
+            accepted_claims = tuple(
+                claim for claim in claims if claim.claim_id not in invalid_item_ids
+            )
+            accepted_recommendations = tuple(
+                item for item in recommendations if item.recommendation_id not in invalid_item_ids
+            )
+            dropped_count = (
+                len(claims)
+                + len(recommendations)
+                - len(accepted_claims)
+                - len(accepted_recommendations)
+            )
+            if dropped_count:
+                error_items.append(f"已丢弃 {dropped_count} 条未通过机械校验的候选内容。")
+            else:
+                invalid_item_ids = set()
+        else:
+            accepted_claims = ()
+            accepted_recommendations = ()
+
+        if not invalid_item_ids:
+            accepted_claims = ()
+            accepted_recommendations = ()
+            error_items.append("候选解释未通过机械校验，已降级为事实报告。")
+    elif validation_result is not None and validation_result.passed:
         accepted_claims = claims
         accepted_recommendations = recommendations
-    elif not confirmed_or_conflicting_facts and error_items:
-        report_type = "failed"
-        authority = "system_diagnostic"
+    else:
         accepted_claims = ()
         accepted_recommendations = ()
+
+    report_type: ReportType
+    authority: ReportAuthority
+    if accepted_claims:
+        report_type = "partial" if validation_failed else "analysis"
+        authority = "facts_and_hypotheses"
+    elif validation_failed and claims:
+        report_type = "partial"
+        authority = "facts_only"
+    elif not confirmed_or_conflicting_facts and error_items and not accepted_recommendations:
+        report_type = "failed"
+        authority = "system_diagnostic"
     else:
         report_type = "facts_only"
         authority = "facts_only"
-        accepted_claims = ()
-        accepted_recommendations = (
-            recommendations if validation_result is not None and validation_result.passed else ()
-        )
 
     evidence_refs = {
         *fact_sheet.evidence_refs,
