@@ -8,8 +8,6 @@
 
 Generator 模拟真实业务因果，Kafka 承载用户行为，Delta 提供批侧最终事实，Gate v2 判断数据能否被信任，CRT Agent 负责解释失败、整理缺证并在受控条件下补查证据。
 
-![Java](https://img.shields.io/badge/Java-11-orange?logo=openjdk&logoColor=white)
-![Scala](https://img.shields.io/badge/Scala-2.12.18-red?logo=scala&logoColor=white)
 ![Apache Spark](https://img.shields.io/badge/Apache_Spark-3.5.3-E25A1C?logo=apachespark&logoColor=white)
 ![Delta Lake](https://img.shields.io/badge/Delta_Lake-3.2.1-00A8E1)
 ![Apache Kafka](https://img.shields.io/badge/Apache_Kafka-4.1.0-231F20?logo=apachekafka&logoColor=white)
@@ -18,11 +16,8 @@ Generator 模拟真实业务因果，Kafka 承载用户行为，Delta 提供批�
 ![Trino](https://img.shields.io/badge/Trino-475-DD00A1?logo=trino&logoColor=white)
 ![Redis](https://img.shields.io/badge/Redis-Stack-DC382D?logo=redis&logoColor=white)
 ![SeaweedFS](https://img.shields.io/badge/Storage-SeaweedFS-4B8BBE)
-![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
-![LangGraph](https://img.shields.io/badge/LangGraph-0.6.11-1C3C3C)
 ![Cube Core](https://img.shields.io/badge/Cube_Core-1.8.34-6A35FF)
 ![DuckDB](https://img.shields.io/badge/DuckDB-1.5.6-FFF000?logo=duckdb&logoColor=black)
-![Docker Compose](https://img.shields.io/badge/Docker_Compose-2496ED?logo=docker&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-yellow.svg)
 
 ## 以数据质量门禁诊断为主体
