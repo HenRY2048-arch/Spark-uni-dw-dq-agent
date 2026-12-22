@@ -36,9 +36,9 @@ The CRT Agent cannot override the first three layers. It does not recompute Gate
 ## End-to-End Overview
 
 ```mermaid
-flowchart TB
+flowchart LR
   subgraph INPUT["Input generation"]
-    direction TB
+    direction LR
     GEN["Generator<br/>generates the main event stream and injects faults (optional)"]
     KAFKA_E["Kafka · content_events<br/>main event stream"]
     KAFKA_T["Kafka · content_groundtruth<br/>reference result stream"]
@@ -47,7 +47,7 @@ flowchart TB
   end
 
   subgraph INGEST["Parsing and lake ingress"]
-    direction TB
+    direction LR
     RAW["raw/events<br/>pre-parse verbatim capture"]
     ODS_E["ODS/events<br/>contract-parsed event evidence"]
     ODS_T["ODS/groundtruth<br/>reference result evidence for result reconciliation"]
@@ -57,7 +57,7 @@ flowchart TB
   end
 
   subgraph PIPELINE["Stream/batch warehouse and trust chain"]
-    direction TB
+    direction LR
     TIER0["Tier0<br/>stream approximation, aggregation, and rule evaluation"]
     REDIS["Redis<br/>Tier0 cache, not a data source"]
     AGG_SNAPSHOT["tier0/heat_snapshot<br/>stream aggregate snapshot for stream/batch consistency reconciliation"]
@@ -84,7 +84,7 @@ flowchart TB
   end
 
   subgraph AGENT["CRT Agent (read-only diagnosis)"]
-    direction TB
+    direction LR
     CASE["create_case<br/>create one Case from a Gate run"]
     COLLECT["collect_evidence<br/>collect six evidence classes and coverage status"]
     BUNDLE["EvidenceBundle<br/>evidence items, indexes, and bundle snapshots"]
@@ -139,7 +139,7 @@ Key Agent constraints:
 The controlled Cube Probe is the expanded flow of the `run_probes` node in the full chain:
 
 ```mermaid
-flowchart TD
+flowchart LR
   GAP["Diagnostic evidence gap<br/>existing evidence is insufficient to explain or verify"] --> CAP["Probe Capability<br/>decide whether a bounded Probe is allowed"]
   CAP --> QUERY["LLM generates Cube Query JSON<br/>semantic query only, never physical SQL"]
   QUERY --> COMPILE["Cube validates and compiles SQL<br/>checks members and access policy, then translates the query"]

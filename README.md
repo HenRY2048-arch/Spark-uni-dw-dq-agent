@@ -36,9 +36,9 @@ CRT Agent 不能覆盖前三层。它不会重算 Gate、修改 Delta、重跑 A
 ## 全链路概览
 
 ```mermaid
-flowchart TB
+flowchart LR
   subgraph INPUT["输入生成"]
-    direction TB
+    direction LR
     GEN["Generator<br/>生成主事件流并注入异常(可选)"]
     KAFKA_E["Kafka · content_events<br/>主事件流队列"]
     KAFKA_T["Kafka · content_groundtruth<br/>参考结果队列"]
@@ -47,7 +47,7 @@ flowchart TB
   end
 
   subgraph INGEST["解析与湖仓入口"]
-    direction TB
+    direction LR
     RAW["raw/events<br/>解析前原样落盘"]
     ODS_E["ODS/events<br/>解析后的事件证据"]
     ODS_T["ODS/groundtruth<br/>参考结果证据，用于结果对账"]
@@ -57,7 +57,7 @@ flowchart TB
   end
 
   subgraph PIPELINE["流批数仓与信任链"]
-    direction TB
+    direction LR
     TIER0["Tier0<br/>流式近似聚合与规则计算"]
     REDIS["Redis<br/>Tier0 缓存，不作为数据源"]
     AGG_SNAPSHOT["tier0/heat_snapshot<br/>流式聚合快照，供流批一致性对账"]
@@ -84,7 +84,7 @@ flowchart TB
   end
 
   subgraph AGENT["CRT Agent（只读诊断）"]
-    direction TB
+    direction LR
     CASE["create_case<br/>以一次 Gate run 创建 Case"]
     COLLECT["collect_evidence<br/>采集六类证据并汇总完整状态"]
     BUNDLE["EvidenceBundle<br/>证据、索引与证据包快照"]
@@ -139,7 +139,7 @@ Agent 的关键约束：
 受控 Cube Probe 是全链路中 `run_probes` 节点的展开流程：
 
 ```mermaid
-flowchart TD
+flowchart LR
   GAP["诊断证据缺口<br/>现有证据不足以解释或校验"] --> CAP["Probe Capability<br/>判断是否允许发起受控补查"]
   CAP --> QUERY["LLM 生成 Cube Query JSON<br/>只生成语义查询，不接触物理 SQL"]
   QUERY --> COMPILE["Cube 校验并编译 SQL<br/>校验成员与权限并翻译查询"]
