@@ -6,7 +6,7 @@
 
 **For external warehouse adaptation, see `crt-agent-adapter/README.md`.**
 
-The Generator simulates causal business behavior, Kafka carries user events, Delta provides the final batch-side facts, Gate determines whether those facts can be trusted, and the CRT Agent explains failures, identifies missing evidence, and performs bounded additional checks.
+The Generator produces the main event stream and reference results, Kafka carries input data, Delta provides the final batch-side results, Gate determines whether those results can be trusted, and the CRT Agent explains failures, identifies missing evidence, and performs bounded additional checks.
 
 ![Apache Spark](https://img.shields.io/badge/Apache_Spark-3.5.3-E25A1C?logo=apachespark&logoColor=white)
 ![Delta Lake](https://img.shields.io/badge/Delta_Lake-3.2.1-00A8E1)
@@ -24,83 +24,101 @@ The Generator simulates causal business behavior, Kafka carries user events, Del
 
 CRT separates facts, trust, and interpretation:
 
-```text
-Business facts       Generator + groundtruth       What originally happened
-Warehouse facts      Delta DIM / DWD / DWS         What the warehouse calculated
-Data trust           Gate + trust artifacts        Whether the result can be used
-Agent interpretation Evidence + Facts + LLM        Why, what is missing, what to check next
+```mermaid
+flowchart LR
+  SRC["Input facts<br/>Generator + groundtruth<br/>main event stream and reference results"] --> WH["Warehouse results<br/>Delta DIM / DWD / DWS<br/>results computed under fixed contracts"]
+  WH --> TRUST["Data trust<br/>Gate + trust artifacts<br/>Whether the result can be used"]
+  TRUST --> AGENT["Agent interpretation<br/>Evidence + Facts + LLM<br/>Why, what is missing, what to check next"]
 ```
 
 The CRT Agent cannot override the first three layers. It does not recompute Gates, modify Delta data, rerun Airflow, or present lineage or LLM speculation as a confirmed root cause.
 
 ## End-to-End Overview
 
-```text
-Generator
-   │
-   ├─ content_events ─────► Kafka ─┬──► raw/events (optional raw role, pre-parse verbatim)
-   │                                └──► ODS/events
-   │                                      ├─ streaming approximation
-   │                                      └─ batch DIM/DWD/DWS
-   │
-   └─ content_groundtruth ► Kafka ─────► ODS/groundtruth
-                                          └─ attribution reconciliation
+```mermaid
+flowchart TB
+  subgraph INPUT["Input generation"]
+    direction TB
+    GEN["Generator<br/>generates the main event stream and injects faults (optional)"]
+    KAFKA_E["Kafka · content_events<br/>main event stream"]
+    KAFKA_T["Kafka · content_groundtruth<br/>reference result stream"]
+    GEN --> KAFKA_E
+    GEN --> KAFKA_T
+  end
 
-DWS + Verify
-   │
-   ▼
-Nine Gate rules
-   ├─ run_manifest
-   ├─ partition_status
-   └─ gate-report.json / markdown
-   │
-   ▼
-CRT Agent
-   ├─ EvidenceBundle
-   ├─ SemanticContext
-   ├─ FactSheet
-   ├─ Skill + Sufficiency
-   ├─ Cube/DuckDB Probe
-   ├─ Historical Case Memory (optional read-only tool)
-   ├─ LLM Claims
-   └─ Validated Report
+  subgraph INGEST["Parsing and lake ingress"]
+    direction TB
+    RAW["raw/events<br/>pre-parse verbatim capture"]
+    ODS_E["ODS/events<br/>contract-parsed event evidence"]
+    ODS_T["ODS/groundtruth<br/>reference result evidence for result reconciliation"]
+    KAFKA_E -.->|optional audit/replay| RAW
+    KAFKA_E --> ODS_E
+    KAFKA_T --> ODS_T
+  end
+
+  subgraph PIPELINE["Stream/batch warehouse and trust chain"]
+    direction TB
+    TIER0["Tier0<br/>stream approximation, aggregation, and rule evaluation"]
+    REDIS["Redis<br/>Tier0 cache, not a data source"]
+    AGG_SNAPSHOT["tier0/heat_snapshot<br/>stream aggregate snapshot for stream/batch consistency reconciliation"]
+    RULE_HITS["tier0/cheat_events<br/>stream rule-hit events"]
+    DIM["DIM dimensions<br/>entity and association dimensions"]
+    DWD["DWD detail<br/>event expansion, paired matching, and normalized records"]
+    DWS["DWS topic aggregates<br/>11 topic aggregate tables"]
+    VERIFY["Verify<br/>reference-result and stream/batch consistency reconciliation"]
+    GATE["Gate v2<br/>nine rules for readiness, conservation, and independent-source reconciliation"]
+    OPS["ops trust artifacts<br/>run_manifest / partition_status / gate-report"]
+    ODS_E --> TIER0
+    ODS_E --> DIM
+    ODS_E --> DWD
+    DIM --> DWD
+    DWD --> DWS
+    TIER0 --> REDIS
+    TIER0 --> AGG_SNAPSHOT
+    TIER0 --> RULE_HITS
+    AGG_SNAPSHOT --> VERIFY
+    ODS_T --> VERIFY
+    DWS --> VERIFY
+    VERIFY --> GATE
+    GATE --> OPS
+  end
+
+  subgraph AGENT["CRT Agent (read-only diagnosis)"]
+    direction TB
+    CASE["create_case<br/>create one Case from a Gate run"]
+    COLLECT["collect_evidence<br/>collect six evidence classes and coverage status"]
+    BUNDLE["EvidenceBundle<br/>evidence items, indexes, and bundle snapshots"]
+    SEMANTIC["prepare_semantic_context<br/>assemble SemanticContext from Gate semantics and versions"]
+    FACTS["build_fact_sheet<br/>build FactSheet with evidence-backed deterministic facts"]
+    SKILLS["resolve_skills<br/>select Skills by active state and triggers"]
+    SUFF["assess_sufficiency<br/>decide whether evidence is sufficient (Sufficiency)"]
+    PROBE["run_probes<br/>bounded read-only Cube/DuckDB Probe"]
+    HISTORY["Historical Case Memory<br/>reviewed cases in SQLite/FTS5 (optional tool)"]
+    ANALYSIS["run_analysis<br/>LLM generates AnalysisClaim candidates"]
+    VALIDATE["validate_analysis<br/>validate references, facts, and structure (ValidationResult)"]
+    REPORT["render_report<br/>render Markdown and machine-readable report"]
+    PERSIST["persist_result<br/>persist Case, Run, Evidence index, and Report"]
+    OPS --> CASE
+    CASE --> COLLECT
+    COLLECT --> BUNDLE
+    BUNDLE --> SEMANTIC
+    SEMANTIC --> FACTS
+    FACTS --> SKILLS
+    SKILLS --> SUFF
+    SUFF -->|facts_only / stop| REPORT
+    SUFF -->|needs_probe| PROBE
+    PROBE --> FACTS
+    SUFF -->|analysis_ready| ANALYSIS
+    HISTORY -.->|optional retrieval| ANALYSIS
+    ANALYSIS --> VALIDATE
+    VALIDATE --> REPORT
+    REPORT --> PERSIST
+  end
 ```
 
 ## CRT Agent
 
-CRT Agent is an independent read-only diagnostic service. By default, one complete Gate run is treated as one Case.
-
-```text
-START
-  │
-  ▼
-create_case
-  ▼
-collect_evidence
-  ▼
-prepare_semantic_context
-  ▼
-build_fact_sheet
-  ▼
-resolve_skills
-  ▼
-assess_sufficiency
-  │
-  ├─ facts_only / stop ───────────────┐
-  │                                   │
-  ├─ analysis_ready → run_analysis    │
-  │                    → validate     │
-  │                                   │
-  └─ needs_probe → run_probes         │
-                   → rebuild facts    │
-                   → reassess         │
-                                      ▼
-                                render_report
-                                      ▼
-                                persist_result
-                                      ▼
-                                     END
-```
+CRT Agent is an independent read-only diagnostic service. By default, one complete Gate run is treated as one Case. Its complete workflow is integrated into the full chain above: it reads Gate artifacts and runtime evidence and produces reports without modifying upstream data.
 
 Key Agent constraints:
 
@@ -111,31 +129,33 @@ Key Agent constraints:
 - raw Probe results are observations, not root causes; completed Probes are converted into citable facts;
 - the LLM generates only candidate explanations and read-only check recommendations;
 - a facts-only report is retained when the LLM fails;
-- Markdown uses business language and terminology explanations, while machine references remain in JSON;
+- Markdown uses natural language and terminology explanations, while machine references remain in JSON;
 - every node has a PostgreSQL checkpoint;
 - `run / pause / resume / cancel` are supported;
 - an optional `search_history_cases` tool is available only inside `run_analysis`.
 
 ### Controlled Cube Probe
 
-```text
-Diagnostic evidence gap
-  → Probe Capability
-  → LLM generates Cube Query JSON
-  → Cube validates members and compiles SQL
-  → DuckDB queries Delta through SeaweedFS
-  → sample schema check
-  → LLM semantic assessment of the sample
-  → human approval
-  → final read-only query
-  → PROBE Evidence
-  → deterministic Probe facts and distributions
-  → FactSheet / Claims
+The controlled Cube Probe is the expanded flow of the `run_probes` node in the full chain:
+
+```mermaid
+flowchart TD
+  GAP["Diagnostic evidence gap<br/>existing evidence is insufficient to explain or verify"] --> CAP["Probe Capability<br/>decide whether a bounded Probe is allowed"]
+  CAP --> QUERY["LLM generates Cube Query JSON<br/>semantic query only, never physical SQL"]
+  QUERY --> COMPILE["Cube validates and compiles SQL<br/>checks members and access policy, then translates the query"]
+  COMPILE --> DUCK["DuckDB queries SeaweedFS Delta<br/>runs the compiled read-only SQL"]
+  DUCK --> SCHEMA["Sample schema check<br/>verify returned structure and fields"]
+  SCHEMA --> LLMCHECK["LLM semantic sample assessment<br/>judge whether the sample matches diagnostic intent"]
+  LLMCHECK --> HUMAN["Human approval<br/>approve or reject final execution"]
+  HUMAN --> FINAL["Final read-only query<br/>execute the full read-only query"]
+  FINAL --> EVID["PROBE Evidence<br/>record query, sample, and result evidence"]
+  EVID --> FACTS["Deterministic Probe facts and distributions<br/>row counts, coverage, and time distributions"]
+  FACTS --> CLAIMS["FactSheet / Claims<br/>merge into the FactSheet and candidate claims"]
 ```
 
 The LLM never accesses physical SQL, table paths, or the DuckDB execution interface. Cube owns semantic members and access policy. DuckDB only executes the compiled query.
 
-After a Probe returns, code calculates row counts, user/session/content coverage, and time distributions instead of leaving data-derived statistics to the model.
+After a Probe returns, code calculates row counts, distinct entity and group coverage, and time distributions instead of leaving data-derived statistics to the model.
 
 ## Quick Start
 
@@ -248,7 +268,7 @@ They are not interchangeable:
 2026-12-15                            dt; not a timestamp
 gate-628c7c07e2c6                     Gate execution identifier
 ac3609b0-58e8-48ac-8663-2ee1015145f2  pipeline execution identifier
-diagnose-20261215-01                  Agent diagnosis identifier chosen by the user
+diagnose-20261215-01                  Agent diagnosis identifier chosen by the caller
 ```
 
 `--gate-run-id` is required. Always provide `--pipeline-run-id`; when omitted, the
@@ -375,7 +395,7 @@ uv run crt-agent run \
   Optional event-time/processing-time window JSON; no extra window assertion when omitted.
 
 --focus-finding-id
-  Optional Gate rule ID such as IV-1-03; repeatable to narrow analysis to selected Gates.
+  Optional Gate rule ID such as the record-pairing rule; repeatable to narrow analysis to selected Gates.
 
 --requested-by
   Requester recorded in AgentCase; defaults to cli.
@@ -427,7 +447,7 @@ uv run crt-agent memory review <history_case_id> \
   --status reviewed \
   --reviewer henry \
   --summary "Human review conclusion"
-uv run crt-agent memory search "orphan consume" --gate-id IV-1-03
+uv run crt-agent memory search "unpaired records"
 uv run crt-agent memory usage <run_id>
 ```
 
@@ -471,53 +491,47 @@ Other decisions:
 
 ## Core Data and Validation
 
-```text
-RAW
-  events (optional stream.role=raw; verbatim pre-parse Kafka input, appended by ingest_dt)
-
-ODS
-  events / groundtruth
-
-DIM
-  user / item / edge
-
-DWD
-  exposure / click / consume / interaction
-  relation / publish / session
-
-DWS
-  funnel_hourly / channel_hourly / content_daily
-  author_daily / relation_daily / session_daily
-  user_daily / quality_daily / position_daily
-  retention_daily / cold_start_daily
-
-Verify
-  attribution / heat
-
-Gate
-  DR input readiness
-  IV internal invariants and cross-layer conservation
-  RC independent-source reconciliation
+```mermaid
+flowchart TB
+  subgraph DATA["Core data and validation layers"]
+    direction TB
+    RAW["raw/events<br/>pre-parse raw input (optional stream.role=raw; outside main chain)"]
+    ODS_E["ods/events<br/>contract-parsed event evidence with nested items"]
+    ODS_T["ods/groundtruth<br/>reference results, only for result reconciliation"]
+    DIM["DIM dimensions<br/>dim/user, dim/item, dim/edge"]
+    DWD["DWD detail<br/>event expansion, paired matching, and normalized records"]
+    DWS["DWS topic aggregates<br/>11 topic aggregate tables (entity, group, and time dimensions)"]
+    VERIFY["Verify<br/>reference-result and stream/batch consistency reconciliation"]
+    GATE["Gate v2<br/>readiness, invariants/conservation, and independent-source reconciliation"]
+    ODS_E --> DIM
+    ODS_E --> DWD
+    DIM --> DWD
+    DWD --> DWS
+    ODS_T --> VERIFY
+    DWD --> VERIFY
+    DWS --> VERIFY
+    VERIFY --> GATE
+  end
 ```
 
 Current nine Gate v2 rules:
 
 ```text
-DR-1-01  Target-day ODS is non-empty
-IV-1-01  Exposure-batch expansion is conserved
-IV-1-02  Click/interaction source chains are closed
-IV-1-03  enter/leave consumption records are paired
-IV-1-04  DWD business keys resolve to dimensions
-IV-2-01  DWS funnel counts match DWD facts
-IV-2-03  Author exposure counts are conserved
-RC-2-01  Attribution matches groundtruth
-RC-2-02  Stream and batch heat reconcile at the same anchor
+Target-day ODS is non-empty
+Batch-entry expansion is conserved
+Event source chains are closed
+enter/leave records are paired
+DWD keys resolve to dimensions
+DWS aggregate totals are conserved
+Group-dimension aggregates are conserved
+Rebuilt results reconcile with reference results
+Stream and batch aggregates reconcile at the same anchor
 ```
 
 ## Repository Layout
 
 ```text
-RealTime/      User-behavior Generator
+RealTime/      Event-stream Generator
 src/           Spark batch/stream warehouse and Gate
 infra/         Docker, Airflow, Trino, Cube, observation
 lineage/       planned / observed lineage
@@ -550,8 +564,8 @@ crt-agent/src/crt_agent/service/
 - a micro-batch boundary is not a complete event-time window;
 - `raw/events` is an optional standalone pre-parse input layer and does not feed Gate/Verify/Tier0/Agent; events dropped before Kafka cannot be recovered;
 - ODS retains Kafka replay duplicates; DWD deduplicates by `event_id`;
-- non-zero V-02 differences may come from late data and changing input windows;
-- Cube is a Probe query surface, not the source of truth for the main pipeline;
+- stream/batch aggregate reconciliation differences may come from late data and changing input windows;
+- Cube is a Probe query surface, not a data source for the main pipeline;
 - only one Probe round is currently supported; `regenerate` stops the current query and does not rewrite it automatically;
 - historical cases are retrievable only after human review; a candidate produced by the current run cannot be reused by that same run;
 - the native history tool is currently supported by the OpenAI/DeepSeek-compatible adapter;

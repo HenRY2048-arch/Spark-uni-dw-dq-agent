@@ -6,7 +6,7 @@
 
 **如果需要进行外部适配，详情说明请阅读 `crt-agent-adapter/README.md`。**
 
-Generator 模拟真实业务因果，Kafka 承载用户行为，Delta 提供批侧最终事实，Gate v2 判断数据能否被信任，CRT Agent 负责解释失败、整理缺证并在受控条件下补查证据。
+Generator 生成主事件流与参考结果，Kafka 承载输入数据，Delta 提供批侧最终结果，Gate v2 判断数据能否被信任，CRT Agent 负责解释失败、整理缺证并在受控条件下补查证据。
 
 ![Apache Spark](https://img.shields.io/badge/Apache_Spark-3.5.3-E25A1C?logo=apachespark&logoColor=white)
 ![Delta Lake](https://img.shields.io/badge/Delta_Lake-3.2.1-00A8E1)
@@ -24,83 +24,101 @@ Generator 模拟真实业务因果，Kafka 承载用户行为，Delta 提供批�
 
 CRT 把事实、信任和解释分层：
 
-```text
-业务事实      Generator + groundtruth       原本发生了什么
-数仓事实      Delta DIM / DWD / DWS         按冻结口径算出了什么
-数据信任      Gate + trust artifacts     数仓结果能不能用
-Agent 解释    Evidence + Facts + LLM        为什么、还缺什么、下一步查什么
+```mermaid
+flowchart LR
+  SRC["输入事实<br/>Generator + groundtruth<br/>主事件流与参考结果"] --> WH["数仓结果<br/>Delta DIM / DWD / DWS<br/>按固定口径计算得到的结果"]
+  WH --> TRUST["数据信任<br/>Gate + trust artifacts<br/>数仓结果能不能用"]
+  TRUST --> AGENT["Agent 解释<br/>Evidence + Facts + LLM<br/>为什么、还缺什么、下一步查什么"]
 ```
 
 CRT Agent 不能覆盖前三层。它不会重算 Gate、修改 Delta、重跑 Airflow，也不会把血缘或 LLM 推测写成已确认根因。
 
 ## 全链路概览
 
-```text
-Generator
-   │
-   ├─ content_events ─────► Kafka ─┬──► raw/events（解析前原始数据）
-   │                                └──► ODS/events
-   │                                      ├─ 流近似
-   │                                      └─ 批 DIM/DWD/DWS
-   │
-   └─ content_groundtruth ► Kafka ─────► ODS/groundtruth
-                                          └─ 归因对账
+```mermaid
+flowchart TB
+  subgraph INPUT["输入生成"]
+    direction TB
+    GEN["Generator<br/>生成主事件流并注入异常(可选)"]
+    KAFKA_E["Kafka · content_events<br/>主事件流队列"]
+    KAFKA_T["Kafka · content_groundtruth<br/>参考结果队列"]
+    GEN --> KAFKA_E
+    GEN --> KAFKA_T
+  end
 
-DWS + Verify
-   │
-   ▼
-Gate 九条规则
-   ├─ run_manifest
-   ├─ partition_status
-   └─ gate-report.json / markdown
-   │
-   ▼
-CRT Agent
-   ├─ EvidenceBundle
-   ├─ SemanticContext
-   ├─ FactSheet
-   ├─ Skill + Sufficiency
-   ├─ Cube/DuckDB Probe
-   ├─ Historical Case Memory（可选 tool）
-   ├─ LLM Claims
-   └─ Validated Report
+  subgraph INGEST["解析与湖仓入口"]
+    direction TB
+    RAW["raw/events<br/>解析前原样落盘"]
+    ODS_E["ODS/events<br/>解析后的事件证据"]
+    ODS_T["ODS/groundtruth<br/>参考结果证据，用于结果对账"]
+    KAFKA_E -.->|可选审计/重放| RAW
+    KAFKA_E --> ODS_E
+    KAFKA_T --> ODS_T
+  end
+
+  subgraph PIPELINE["流批数仓与信任链"]
+    direction TB
+    TIER0["Tier0<br/>流式近似聚合与规则计算"]
+    REDIS["Redis<br/>Tier0 缓存，不作为数据源"]
+    AGG_SNAPSHOT["tier0/heat_snapshot<br/>流式聚合快照，供流批一致性对账"]
+    RULE_HITS["tier0/cheat_events<br/>流式规则命中事件"]
+    DIM["DIM 维表<br/>实体与关联维度"]
+    DWD["DWD 明细<br/>事件展开、成对匹配与规范化明细"]
+    DWS["DWS 主题聚合<br/>11 张主题聚合表"]
+    VERIFY["Verify<br/>参考结果对账与流批一致性对账"]
+    GATE["Gate v2<br/>数据就绪、守恒校验与独立来源对账九条规则"]
+    OPS["ops 信任产物<br/>run_manifest / partition_status / gate-report"]
+    ODS_E --> TIER0
+    ODS_E --> DIM
+    ODS_E --> DWD
+    DIM --> DWD
+    DWD --> DWS
+    TIER0 --> REDIS
+    TIER0 --> AGG_SNAPSHOT
+    TIER0 --> RULE_HITS
+    AGG_SNAPSHOT --> VERIFY
+    ODS_T --> VERIFY
+    DWS --> VERIFY
+    VERIFY --> GATE
+    GATE --> OPS
+  end
+
+  subgraph AGENT["CRT Agent（只读诊断）"]
+    direction TB
+    CASE["create_case<br/>以一次 Gate run 创建 Case"]
+    COLLECT["collect_evidence<br/>采集六类证据并汇总完整状态"]
+    BUNDLE["EvidenceBundle<br/>证据、索引与证据包快照"]
+    SEMANTIC["prepare_semantic_context<br/>装配 SemanticContext（Gate 语义与版本）"]
+    FACTS["build_fact_sheet<br/>生成 FactSheet（引用证据的确定性事实）"]
+    SKILLS["resolve_skills<br/>匹配 Skill 与适用触发条件"]
+    SUFF["assess_sufficiency<br/>判断证据是否充分（Sufficiency）"]
+    PROBE["run_probes<br/>受控 Cube/DuckDB Probe 只读补证"]
+    HISTORY["Historical Case Memory<br/>已复核案例 SQLite/FTS5（可选 tool）"]
+    ANALYSIS["run_analysis<br/>LLM 生成 AnalysisClaim（候选解释）"]
+    VALIDATE["validate_analysis<br/>校验引用、事实与结构（ValidationResult）"]
+    REPORT["render_report<br/>生成 Markdown 与机器可读报告"]
+    PERSIST["persist_result<br/>持久化 Case、Run、Evidence 索引与 Report"]
+    OPS --> CASE
+    CASE --> COLLECT
+    COLLECT --> BUNDLE
+    BUNDLE --> SEMANTIC
+    SEMANTIC --> FACTS
+    FACTS --> SKILLS
+    SKILLS --> SUFF
+    SUFF -->|facts_only / stop| REPORT
+    SUFF -->|needs_probe| PROBE
+    PROBE --> FACTS
+    SUFF -->|analysis_ready| ANALYSIS
+    HISTORY -.->|可选检索| ANALYSIS
+    ANALYSIS --> VALIDATE
+    VALIDATE --> REPORT
+    REPORT --> PERSIST
+  end
 ```
 
 ## CRT Agent
 
-CRT Agent 是独立只读诊断服务，默认以一次完整 Gate run 作为一个 Case。
-
-```text
-START
-  │
-  ▼
-create_case
-  ▼
-collect_evidence
-  ▼
-prepare_semantic_context
-  ▼
-build_fact_sheet
-  ▼
-resolve_skills
-  ▼
-assess_sufficiency
-  │
-  ├─ facts_only / stop ───────────────┐
-  │                                   │
-  ├─ analysis_ready → run_analysis    │
-  │                    → validate     │
-  │                                   │
-  └─ needs_probe → run_probes         │
-                   → rebuild facts    │
-                   → reassess         │
-                                      ▼
-                                render_report
-                                      ▼
-                                persist_result
-                                      ▼
-                                     END
-```
+CRT Agent 是独立只读诊断服务，默认以一次完整 Gate run 作为一个 Case。Agent 的完整步骤已经接在上方全链路中，读取 Gate 产物与运行证据并产出报告，不修改上游数据。
 
 Agent 的关键约束：
 
@@ -111,30 +129,32 @@ Agent 的关键约束：
 - Probe 原始结果是观察，不直接等于根因；已完成 Probe 会转换为可引用事实；
 - LLM 只生成候选解释和只读检查建议；
 - LLM 失败时仍保留 facts-only 报告；
-- Markdown 使用业务语言和术语说明，机器引用保留在 JSON；
+- Markdown 使用自然语言和术语解释，机器引用保留在 JSON；
 - 每个节点有 PostgreSQL checkpoint；
 - 支持 `run / pause / resume / cancel`；
 - 支持可选 `search_history_cases` tool，且只在 `run_analysis` 中可用。
 
 ### 受控 Cube Probe
 
-```text
-诊断证据缺口
-  → Probe Capability
-  → LLM 生成 Cube Query JSON
-  → Cube 校验并编译 SQL
-  → DuckDB 查询 SeaweedFS Delta
-  → 小样本 Schema 检查
-  → LLM 样本语义判断
-  → human approval
-  → 正式只读查询
-  → PROBE Evidence
-  → Probe 结果事实与确定性分布
-  → FactSheet / Claims
+受控 Cube Probe 是全链路中 `run_probes` 节点的展开流程：
+
+```mermaid
+flowchart TD
+  GAP["诊断证据缺口<br/>现有证据不足以解释或校验"] --> CAP["Probe Capability<br/>判断是否允许发起受控补查"]
+  CAP --> QUERY["LLM 生成 Cube Query JSON<br/>只生成语义查询，不接触物理 SQL"]
+  QUERY --> COMPILE["Cube 校验并编译 SQL<br/>校验成员与权限并翻译查询"]
+  COMPILE --> DUCK["DuckDB 查询 SeaweedFS Delta<br/>按编译后的只读 SQL 执行"]
+  DUCK --> SCHEMA["小样本 Schema 检查<br/>验证返回结构与字段"]
+  SCHEMA --> LLMCHECK["LLM 样本语义判断<br/>判断样本是否匹配诊断意图"]
+  LLMCHECK --> HUMAN["人工审批<br/>批准或拒绝正式执行"]
+  HUMAN --> FINAL["正式只读查询<br/>执行完整只读查询"]
+  FINAL --> EVID["PROBE Evidence<br/>记录查询、样本与结果证据"]
+  EVID --> FACTS["Probe 事实与确定性分布<br/>行数、覆盖与时间分布"]
+  FACTS --> CLAIMS["FactSheet / Claims<br/>汇入事实表与候选解释"]
 ```
 
 LLM 不接触物理 SQL、表路径或 DuckDB 执行接口。Cube 负责语义成员和 access policy，DuckDB 只负责执行。
-Probe 返回后，代码会计算记录数、用户/会话/内容覆盖和时间分布，不把这些可由数据直接得出的统计留给推测。
+Probe 返回后，代码会计算记录数、不同实体与分组覆盖和时间分布，不把这些可由数据直接得出的统计留给推测。
 
 ## 快速开始
 
@@ -246,7 +266,7 @@ uv run crt-agent semantic status
 2026-12-15                         dt，不是时间戳
 gate-628c7c07e2c6                  Gate 执行标识
 ac3609b0-58e8-48ac-8663-2ee1015145f2   pipeline 执行标识
-diagnose-20261215-01               Agent 诊断标识，由用户创建
+diagnose-20261215-01               Agent 诊断标识，由调用者命名
 ```
 
 `--gate-run-id` 是必填项。`--pipeline-run-id` 建议始终显式提供；省略时 CLI 会
@@ -370,7 +390,7 @@ uv run crt-agent run \
   可选的事件时间/处理时间窗口 JSON，不传时不做额外窗口判定。
 
 --focus-finding-id
-  可选 Gate 规则 ID，例如 IV-1-03，可重复；用于把分析范围缩到指定门禁。
+  可选 Gate 规则 ID，例如记录配对规则，可重复；用于把分析范围缩到指定门禁。
 
 --requested-by
   写入 AgentCase 的请求人标识，默认 cli。
@@ -419,7 +439,7 @@ uv run crt-agent memory review <history_case_id> \
   --status reviewed \
   --reviewer henry \
   --summary "人工复核结论"
-uv run crt-agent memory search "未配对消费" --gate-id IV-1-03
+uv run crt-agent memory search "未配对记录"
 uv run crt-agent memory usage <run_id>
 ```
 
@@ -460,53 +480,47 @@ uv run crt-agent resume <run_id> \
 
 ## 核心数据与校验
 
-```text
-RAW
-  events（可选 stream.role=raw；Kafka 解析前原样，按 ingest_dt 追加）
-
-ODS
-  events / groundtruth
-
-DIM
-  user / item / edge
-
-DWD
-  exposure / click / consume / interaction
-  relation / publish / session
-
-DWS
-  funnel_hourly / channel_hourly / content_daily
-  author_daily / relation_daily / session_daily
-  user_daily / quality_daily / position_daily
-  retention_daily / cold_start_daily
-
-Verify
-  attribution / heat
-
-Gate
-  DR 数据就绪
-  IV 内部不变量和跨层守恒
-  RC 独立来源对账
+```mermaid
+flowchart TB
+  subgraph DATA["核心数据与校验层次"]
+    direction TB
+    RAW["raw/events<br/>解析前原始输入（可选 stream.role=raw；不进入主链）"]
+    ODS_E["ods/events<br/>契约解析后的事件证据，保留嵌套 items"]
+    ODS_T["ods/groundtruth<br/>参考结果，仅用于结果对账"]
+    DIM["DIM 维表<br/>dim/user、dim/item、dim/edge"]
+    DWD["DWD 明细<br/>事件展开、成对匹配与规范化明细"]
+    DWS["DWS 主题聚合<br/>11 张主题聚合表（实体、分组、时间维度）"]
+    VERIFY["Verify<br/>参考结果对账与流批一致性对账"]
+    GATE["Gate v2<br/>数据就绪、不变量/跨层守恒与独立来源对账"]
+    ODS_E --> DIM
+    ODS_E --> DWD
+    DIM --> DWD
+    DWD --> DWS
+    ODS_T --> VERIFY
+    DWD --> VERIFY
+    DWS --> VERIFY
+    VERIFY --> GATE
+  end
 ```
 
 Gate v2 当前九条规则：
 
 ```text
-DR-1-01  目标日 ODS 非空
-IV-1-01  曝光批次展开守恒
-IV-1-02  点击/互动来源链闭环
-IV-1-03  消费 enter/leave 配对
-IV-1-04  DWD 业务键维度解析
-IV-2-01  DWS 漏斗事实守恒
-IV-2-03  作者曝光守恒
-RC-2-01  归因与 groundtruth 对账
-RC-2-02  流批热度同锚点对账
+目标日 ODS 非空
+批次条目展开守恒
+事件来源链闭环
+enter/leave 记录配对
+DWD 关联键解析到维度
+DWS 主题聚合总量守恒
+分组维度聚合守恒
+重建结果与参考结果对账
+流批聚合结果同锚点对账
 ```
 
 ## 目录
 
 ```text
-RealTime/      用户行为 Generator
+RealTime/      事件流 Generator
 src/           Spark 批流数仓与 Gate
 infra/         Docker、Airflow、Trino、Cube、观测
 lineage/       planned / observed lineage
@@ -532,8 +546,8 @@ crt-agent/src/crt_agent/service/
 - micro-batch 边界不等于完整事件时间窗口；
 - `raw/events` 是独立可选的解析前输入层，不参与 Gate/Verify/Tier0/Agent；Kafka 之前已被丢弃的消息不可恢复；
 - ODS 保留 Kafka 重放重复，DWD 才按 `event_id` 去重；
-- V-02 非零可能来自迟到数据和输入窗口变化；
-- Cube 是 Probe 查询面，不是主链真值层；
+- 流批聚合对账差异可能来自迟到数据和输入窗口变化；
+- Cube 是 Probe 查询面，不是主链数据来源；
 - 当前单轮 Probe，`regenerate` 会停止当前查询而不自动重写；
 - 历史案例只有人工 review 后才可召回，本次运行新产生的 candidate 不能用于本次；
 - 原生 history tool 当前由 OpenAI/DeepSeek-compatible adapter 支持；
