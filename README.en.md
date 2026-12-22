@@ -139,7 +139,7 @@ Key Agent constraints:
 The controlled Cube Probe is the expanded flow of the `run_probes` node in the full chain:
 
 ```mermaid
-flowchart TD
+flowchart LR
   GAP["Diagnostic evidence gap<br/>existing evidence is insufficient to explain or verify"] --> CAP["Probe Capability<br/>decide whether a bounded Probe is allowed"]
   CAP --> QUERY["LLM generates Cube Query JSON<br/>semantic query only, never physical SQL"]
   QUERY --> COMPILE["Cube validates and compiles SQL<br/>checks members and access policy, then translates the query"]

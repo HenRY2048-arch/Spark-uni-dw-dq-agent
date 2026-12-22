@@ -139,7 +139,7 @@ Agent 的关键约束：
 受控 Cube Probe 是全链路中 `run_probes` 节点的展开流程：
 
 ```mermaid
-flowchart TD
+flowchart LR
   GAP["诊断证据缺口<br/>现有证据不足以解释或校验"] --> CAP["Probe Capability<br/>判断是否允许发起受控补查"]
   CAP --> QUERY["LLM 生成 Cube Query JSON<br/>只生成语义查询，不接触物理 SQL"]
   QUERY --> COMPILE["Cube 校验并编译 SQL<br/>校验成员与权限并翻译查询"]
