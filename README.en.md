@@ -38,7 +38,8 @@ The CRT Agent cannot override the first three layers. It does not recompute Gate
 ```text
 Generator
    │
-   ├─ content_events ─────► Kafka ─────► ODS/events
+   ├─ content_events ─────► Kafka ─┬──► raw/events (optional raw role, pre-parse verbatim)
+   │                                └──► ODS/events
    │                                      ├─ streaming approximation
    │                                      └─ batch DIM/DWD/DWS
    │
@@ -471,6 +472,9 @@ Other decisions:
 ## Core Data and Validation
 
 ```text
+RAW
+  events (optional stream.role=raw; verbatim pre-parse Kafka input, appended by ingest_dt)
+
 ODS
   events / groundtruth
 
@@ -544,6 +548,7 @@ crt-agent/src/crt_agent/service/
 - the stream uses `foreachBatch` and has no Spark watermark;
 - distributed deployment must be configured separately;
 - a micro-batch boundary is not a complete event-time window;
+- `raw/events` is an optional standalone pre-parse input layer and does not feed Gate/Verify/Tier0/Agent; events dropped before Kafka cannot be recovered;
 - ODS retains Kafka replay duplicates; DWD deduplicates by `event_id`;
 - non-zero V-02 differences may come from late data and changing input windows;
 - Cube is a Probe query surface, not the source of truth for the main pipeline;

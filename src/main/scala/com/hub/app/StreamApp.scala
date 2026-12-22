@@ -1,7 +1,7 @@
 package com.hub.app
 
 import com.hub.common.{Config, Lake, Spark}
-import com.hub.stream.{KafkaSource, OdsWriter, Tier0}
+import com.hub.stream.{KafkaSource, OdsWriter, RawWriter, Tier0}
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.streaming.StreamingQuery
 
@@ -9,22 +9,28 @@ import scala.collection.mutable.ArrayBuffer
 
 /**
  * 入口①：流式作业。默认 combined 在一个 Spark 应用跑三条查询；
- * 实验时可用 stream.role=ods|tier0 将上下游拆成独立 Spark 应用。
+ * 实验时可用 stream.role=ods|tier0 将上下游拆成独立 Spark 应用；
+ * raw 角色单独落 Kafka 解析前原始输入，不参与 combined。
  *
  *   Kafka(events) → ODS/events
  *   Kafka(truth)  → ODS/groundtruth
  *   ODS/events    → Tier0（热度/作弊/在线）
+ *   Kafka(events) → raw/events（stream.role=raw）
  */
 object StreamApp {
 
   def main(args: Array[String]): Unit = {
     val role = Config.get("stream.role", "combined").trim.toLowerCase
     require(
-      Set("combined", "ods", "tier0").contains(role),
-      s"unsupported stream.role=$role; expected combined, ods, or tier0"
+      Set("combined", "ods", "tier0", "raw").contains(role),
+      s"unsupported stream.role=$role; expected combined, ods, tier0, or raw"
     )
 
-    val appName = if (role == "tier0") "crt-stream-tier0" else "crt-stream-ods"
+    val appName = role match {
+      case "tier0" => "crt-stream-tier0"
+      case "raw" => "crt-stream-raw"
+      case _ => "crt-stream-ods"
+    }
     val spark = Spark.session(appName)
     println(Config.summary)
     println(s"[StreamApp] role=$role")
@@ -33,6 +39,11 @@ object StreamApp {
     if (args.contains("--reset")) resetCheckpoints(spark, role)
 
     val queries = ArrayBuffer.empty[StreamingQuery]
+
+    if (role == "raw") {
+      val events = KafkaSource.read(spark, Config.topicEvents)
+      queries += RawWriter.writeEvents(events)
+    }
 
     if (role == "combined" || role == "ods") {
       val events = KafkaSource.read(spark, Config.topicEvents)
@@ -53,7 +64,8 @@ object StreamApp {
   private def resetCheckpoints(spark: SparkSession, role: String): Unit = {
     val hc = spark.sparkContext.hadoopConfiguration
     val names =
-      if (role == "ods") Seq("stream/ods_events", "stream/ods_truth")
+      if (role == "raw") Seq("stream/raw_events")
+      else if (role == "ods") Seq("stream/ods_events", "stream/ods_truth")
       else if (role == "tier0") Seq("stream/tier0")
       else Seq("stream/ods_events", "stream/ods_truth", "stream/tier0")
     names.map(Lake.checkpoint).foreach { p =>

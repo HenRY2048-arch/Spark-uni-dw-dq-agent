@@ -14,6 +14,9 @@ object Lake {
   val odsEvents: String = p("ods/events")
   val odsTruth: String = p("ods/groundtruth")
 
+  // RAW（可选规范层：Kafka 解析前原样落盘；由 stream.role=raw 独立写入）
+  val rawEvents: String = p("raw/events")
+
   // Tier0 流侧快照（流②写入；V-02 的唯一对账依据）
   val tier0Heat: String = p("tier0/heat_snapshot")
   val tier0Cheat: String = p("tier0/cheat_events")

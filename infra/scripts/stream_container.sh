@@ -30,7 +30,7 @@ fi
 
 exec /opt/spark/bin/spark-submit \
   --master 'local[2]' --driver-memory 2g \
-  --driver-java-options "-Dkafka.topic.events=${CRT_TOPIC_EVENTS:-content_events} -Dkafka.topic.truth=${CRT_TOPIC_TRUTH:-content_groundtruth}" \
+  --driver-java-options "-Dkafka.topic.events=${CRT_TOPIC_EVENTS:-content_events} -Dkafka.topic.truth=${CRT_TOPIC_TRUTH:-content_groundtruth} -Dstream.role=${CRT_STREAM_ROLE:-combined}" \
   --conf spark.eventLog.enabled=true \
   --conf spark.eventLog.dir=file:///opt/spark-events \
   --conf spark.eventLog.compress=true \

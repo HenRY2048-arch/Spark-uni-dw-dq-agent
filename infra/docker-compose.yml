@@ -187,6 +187,10 @@ services:
       - spark-events:/opt/spark-events 
       - ../lineage:/opt/crt/lineage
     environment:
+      CRT_STREAM_ROLE: ${CRT_STREAM_ROLE:-combined}
+      CRT_STREAM_RESET: ${CRT_STREAM_RESET:-false}
+      CRT_TOPIC_EVENTS: ${CRT_TOPIC_EVENTS:-content_events}
+      CRT_TOPIC_TRUTH: ${CRT_TOPIC_TRUTH:-content_groundtruth}
       CRT_PIPELINE_RUN_ID: ${CRT_PIPELINE_RUN_ID:-}
       CRT_AIRFLOW_DAG_ID: ${CRT_AIRFLOW_DAG_ID:-}
       CRT_AIRFLOW_RUN_ID: ${CRT_AIRFLOW_RUN_ID:-}

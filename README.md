@@ -38,7 +38,8 @@ CRT Agent 不能覆盖前三层。它不会重算 Gate、修改 Delta、重跑 A
 ```text
 Generator
    │
-   ├─ content_events ─────► Kafka ─────► ODS/events
+   ├─ content_events ─────► Kafka ─┬──► raw/events（解析前原始数据）
+   │                                └──► ODS/events
    │                                      ├─ 流近似
    │                                      └─ 批 DIM/DWD/DWS
    │
@@ -460,6 +461,9 @@ uv run crt-agent resume <run_id> \
 ## 核心数据与校验
 
 ```text
+RAW
+  events（可选 stream.role=raw；Kafka 解析前原样，按 ingest_dt 追加）
+
 ODS
   events / groundtruth
 
@@ -526,6 +530,7 @@ crt-agent/src/crt_agent/service/
 - 流任务使用 `foreachBatch`，没有 Spark watermark；
 - 分布式计算需自行部署；
 - micro-batch 边界不等于完整事件时间窗口；
+- `raw/events` 是独立可选的解析前输入层，不参与 Gate/Verify/Tier0/Agent；Kafka 之前已被丢弃的消息不可恢复；
 - ODS 保留 Kafka 重放重复，DWD 才按 `event_id` 去重；
 - V-02 非零可能来自迟到数据和输入窗口变化；
 - Cube 是 Probe 查询面，不是主链真值层；
