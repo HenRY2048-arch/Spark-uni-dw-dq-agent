@@ -66,7 +66,7 @@ CRT Agent
    └─ Validated Report
 ```
 
-## 重点：CRT Agent
+## CRT Agent
 
 CRT Agent 是独立只读诊断服务，默认以一次完整 Gate run 作为一个 Case。
 

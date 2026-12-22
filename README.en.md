@@ -66,7 +66,7 @@ CRT Agent
    └─ Validated Report
 ```
 
-## Focus: CRT Agent
+## CRT Agent
 
 CRT Agent is an independent read-only diagnostic service. By default, one complete Gate run is treated as one Case.
 
