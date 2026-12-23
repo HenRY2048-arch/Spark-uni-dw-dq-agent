@@ -477,7 +477,6 @@ def build_runtime_facts(bundle: EvidenceBundle) -> tuple[Fact, ...]:
                             "sim_elapsed_seconds": _number(payload.get("sim_elapsed_seconds")),
                             "load_tier": _text(payload.get("load_tier")),
                             "distribution_strategy": _text(payload.get("distribution_strategy")),
-                            "injections": payload.get("injections"),
                             "raw_refs": list(i.raw_refs),
                         },
                     )

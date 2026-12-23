@@ -30,15 +30,15 @@
 |---|---|---|---|
 | 数据异常破坏/丢弃 | `评估` | Gate overall=blocked：IV-1-02有103条点击/互动无法回查曝光批次；IV-1-03 orphan=63且dwd_consume=741≠matched=724；IV-1-04有5个不可解析DISTINCT业务键；RC-2-01 matched=232/255、missing=15、recall≈0.941，均未达阈值。<br><br>DWS层IV-2-01/IV-2-03通过：曝光8068、点击945、消费741、互动215均与DWD计数一致，作者曝光加总8068=DWD曝光；RC-2-02为pass_with_limitations，max_rel_diff=0.5、null行=0而阈值rel_diff<=1e-9。 | 本次数据可信检查执行完整：目标日事件可读、曝光展开、漏斗总量和作者曝光汇总均通过；但点击互动回溯、内容消费配对、业务维度解析和归因对账存在阻断项，热度对账仅带限制通过，因此下游结果不能视为无限制可信。<br>限制：这是对权威检核结果的汇总评估，不是根因确认；对任务实际读取和写出数据的记录仍不完整，无法据此排除链路读取覆盖问题。<br><br>已批准的只读抽查显示，63条“未配对消费记录”（用户离开内容时，没有找到同一用户在同一会话中更早进入该内容的记录）分布在12个时段，涉及53个用户、60个会话、55个内容；最集中时段有10条。该样本只说明现象，不能单独解释原因。<br>限制：仅代表受控样本，不能外推到全量或据此判断迟到、缺失或键不一致；该检查已完成，不宜重复执行。 |
 | 数据异常破坏/丢弃 | `推测` | DWD层的103条不可回查曝光批次链接、63条orphan消费和5个不可解析业务键，可能共同导致verify/attribution仅matched=232/255、missing=15、recall≈0.941，未达match≥0.99；报告未给出这些计数间的行级重叠。 | 部分未配对消费记录可能来自进入记录未在目标日可用、同一用户会话内容的键不一致，或处理过程未保留可配对记录；现有事实尚不能在三者间区分。<br>限制：尚未获得可区分输入缺口、键不一致或处理过滤的进一步证据；不能推断上游业务为何产生异常数据。 |
-| 数据时间严重乱序 | `评估` | 本次 Gate run 总体为 blocked，唯一 blocked 项是 IV-1-03：leave=770、matched=641、orphan=129、dwd_consume=641，未满足 orphan=0 且 dwd_consume=matched 的阈值。<br><br>除 IV-1-03 外其余 Gate 均通过：曝光、点击、消费、互动在 DWS 漏斗中与 DWD 对齐，作者曝光加总与 DWD 一致，归因召回为 1.0 且 missing=0。 | 权威判定：本次数据可信检查运行完整，九项检查中仅内容消费配对检查未通过；770 条离开内容记录中 641 条找到更早的进入记录，129 条为未配对消费记录（离开内容时在同会话找不到更早进入该内容的记录），消费明细 641 条与匹配数一致，其余曝光、点击、互动、聚合守恒与对账检查均通过。<br>限制：Gate 结果是权威结论，仅说明检查项通过与阻断，不等同于具体成因确认。<br><br>已完成的只读抽样显示，129 条未配对记录分散在 11 个小时、涉及 109 个用户与 91 个内容，最集中时段仅 15 条；各 Spark 作业均为完成状态、维度解析检查通过。这削弱了集中在日界截断或单一键集中错配的解释，但样本只给汇总分布，仍无法区分进入缺失、乱序或配对键差异。<br>限制：抽样只覆盖未配对记录汇总分布，不含逐条配对键与时间顺序；作业完成不等于数据内容正确。 |
-| 数据时间严重乱序 | `推测` | 129 条 orphan 可能来自 leave 记录与可用曝光/消费批次之间的关联未命中，而已匹配的 641 条消费正常进入下游；该未命中单独触发了阻断。 | 候选解释之一：生成端运行记录显示本次注入 2929 条乱序事件，与未配对记录在 11 个小时内较均匀分布、覆盖大量用户和会话的特征相容，即进入事件存在但时间晚于离开事件；另一种可能是对应进入事件未落湖或被过滤。现有证据无法区分。<br>限制：乱序注入与未配对分布在时间范围上相容，但未建立逐条对应关系；不能据此排除进入事件缺失或配对键差异。 |
+| 数据时间严重乱序 | `评估` | Gate 总体为 blocked，唯一阻断项是 IV-1-03（G0）：dwd/consume 的 leave=622、matched=525、orphan=97、dwd_consume=525，未满足 threshold“orphan=0 & dwd_consume=matched”。<br><br>其余 Gate 均通过：曝光 6528/6528、点击 744/744、消费 525/525、互动 170/170 与 DWD 对齐，作者曝光加总=6528，归因 recall=1.0 且 missing=0，热度相对误差=0.0。 | Gate运行完整，9条检查中8条通过；仅内容消费配对检查被阻断：离开记录622条，配对成功525条，未配对消费记录97条（用户离开内容时没找到同一用户在同一会话中更早进入该内容的记录），消费明细525条与配对成功数一致，阻断来自这97条未配对记录而非明细行数不符；其余曝光展开、点击互动回查、维表解析、漏斗与作者汇总、归因与热度对账均通过。<br>限制：Gate结果是权威结论，只说明该检查未通过，不指明原因；仅覆盖2026-12-23目标分区。<br><br>已完成的人工授权只读查询返回这97条未配对消费记录：离开时间集中在15:39至23:55的9个整点，最密17时18条，涉及82个用户、86个会话、72个内容，重复会话仅10个，形态分散而非个别键集中，不支持单一键值系统性错配。<br>限制：只读查询结果仅代表受控样本，不等于全量结论；仅反映配对检查发现的未配对事实，不能单凭分布确认原因。 |
+| 数据时间严重乱序 | `推测` | 97 条 orphan 可能表示部分 dwd/consume 行在本次校验中无法匹配到对应曝光或关联批次，导致 G0 阻断；已匹配 525 条与 dwd_consume=525 一致，问题集中在校验匹配而非已写入总量。 | 可能这些未配对记录的进入事件未落入原始事件表：相关Spark应用均为完成状态，消费明细任务的已观测血缘（本次任务实际读取和写出了哪些数据）显示读取内容维表与原始事件表，未见作业失败；但Spark-shell生产端已停止，实际血缘不完整，尚不能确认。<br>限制：缺少原始事件表中这些会话进入事件的覆盖情况证据；Spark-shell停止使本次实际血缘为partial，不能排除配对或清洗环节丢行；不能据此断言迟到、丢数或键错配中的任一种。 |
 
 ### Full Agent 检查建议
 
 | 案例 | 检查建议 |
 |---|---|
 | 数据异常破坏/丢弃 | `inspect_record`：只读抽查明细记录（门禁 IV-1-02）：抽查无法回查曝光批次的点击和互动记录，核对用户、会话、批次三类业务键是否与曝光记录一致，以判断是关联键不一致还是曝光引用缺失。<br><br>`inspect_record`：只读抽查明细记录（门禁 IV-1-04）：抽查无法匹配内容维或用户维的业务键，确认是不存在的键值还是维表覆盖缺口，为维度解析阻断提供可核对样本。<br><br>`inspect_event_chain`：只读追踪事件链（门禁 RC-2-01）：追踪真值中有而数仓未接住的归因转化，沿事件链核对渠道与来源内容的关联记录，判断是事件链缺失还是关联遗漏。 |
-| 数据时间严重乱序 | `inspect_event_chain`：只读追踪事件链（门禁 IV-1-03；数据 ods.events, dwd.consume）：按未配对记录涉及的用户、会话和内容，查看其进入与离开事件的先后及是否存在，以区分进入事件存在但时间更晚与进入事件真正缺失或配对键不同。<br><br>`inspect_record`：只读抽查明细记录（门禁 IV-1-03；数据 kafka.content_events, ods.events）：核对未配对会话相关的进入事件在接入数据与落湖数据中的存在情况，判断接入环节是否漏掉进入事件，从而与纯配对先后或键差异区分。<br><br>`inspect_lineage`：只读检查实际血缘（数据 ods.events, dwd.consume；组件 Spark-shell, StreamApp）：实际血缘（本次任务实际读取和写出了哪些数据）证据因生产端已停止而不完整，核对接入到消费明细的实际读写覆盖，确认血缘缺口只是上报器收尾，而非处理缺口被掩盖。 |
+| 数据时间严重乱序 | `inspect_record`：只读抽查明细记录（门禁 IV-1-03；数据 ods.events, consume_pairing_orphans）：抽查这些未配对会话在原始事件表中的进入事件是否存在：存在则问题在配对或清洗环节，不存在则说明接入未捕获进入事件；已完成的未配对记录只读查询不再重复执行。<br><br>`inspect_event_chain`：只读追踪事件链（数据 ods.events；组件 StreamApp）：对重复出现的会话追踪进入与离开事件的先后顺序，判断是进入事件缺失、时间顺序异常，还是离开事件重复上报。<br><br>`inspect_lineage`：只读检查实际血缘（组件 Spark-shell, local-1798011718755）：核查Spark-shell停止留下的血缘缺口，确认它实际读写了哪些数据，补全链路读写关系，避免把血缘缺失误判为数据问题。 |
 
 ## 以数据质量门禁诊断为主体
 
@@ -68,9 +68,9 @@ flowchart TB
 
   subgraph INGEST["解析与湖仓入口"]
     direction TB
-    RAW["raw/events<br/>解析前原样落盘"]
-    ODS_E["ODS/events<br/>解析后的事件证据"]
-    ODS_T["ODS/groundtruth<br/>参考结果证据，用于结果对账"]
+    RAW[("raw/events<br/>解析前原样落盘")]
+    ODS_E[("ODS/events<br/>解析后的事件证据")]
+    ODS_T[("ODS/groundtruth<br/>参考结果证据，用于结果对账")]
     KAFKA_E -.->|可选审计/重放| RAW
     KAFKA_E --> ODS_E
     KAFKA_T --> ODS_T
@@ -79,15 +79,15 @@ flowchart TB
   subgraph PIPELINE["流批数仓与信任链"]
     direction TB
     TIER0["Tier0<br/>流式近似聚合与规则计算"]
-    REDIS["Redis<br/>Tier0 缓存，不作为数据源"]
-    AGG_SNAPSHOT["tier0/heat_snapshot<br/>流式聚合快照，供流批一致性对账"]
-    RULE_HITS["tier0/cheat_events<br/>流式规则命中事件"]
-    DIM["DIM 维表<br/>实体与关联维度"]
-    DWD["DWD 明细<br/>事件展开、成对匹配与规范化明细"]
-    DWS["DWS 主题聚合<br/>11 张主题聚合表"]
+    REDIS[("Redis<br/>Tier0 缓存，不作为数据源")]
+    AGG_SNAPSHOT[("tier0/heat_snapshot<br/>流式聚合快照，供流批一致性对账")]
+    RULE_HITS[("tier0/cheat_events<br/>流式规则命中事件")]
+    DIM[("DIM 维表<br/>实体与关联维度")]
+    DWD[("DWD 明细<br/>事件展开、成对匹配与规范化明细")]
+    DWS[("DWS 主题聚合<br/>11 张主题聚合表")]
     VERIFY["Verify<br/>参考结果对账与流批一致性对账"]
-    GATE["Gate v2<br/>数据就绪、守恒校验与独立来源对账九条规则"]
-    OPS["ops 信任产物<br/>run_manifest / partition_status / gate-report"]
+    GATE["Gate<br/>数据就绪、守恒校验与独立来源对账九条规则"]
+    OPS[("<br/>run_manifest / partition_status / gate-report")]
     ODS_E --> TIER0
     ODS_E --> DIM
     ODS_E --> DWD
@@ -107,13 +107,13 @@ flowchart TB
     direction TB
     CASE["create_case<br/>以一次 Gate run 创建 Case"]
     COLLECT["collect_evidence<br/>采集六类证据并汇总完整状态"]
-    BUNDLE["EvidenceBundle<br/>证据、索引与证据包快照"]
+    BUNDLE[("EvidenceBundle<br/>证据、索引与证据包快照")]
     SEMANTIC["prepare_semantic_context<br/>装配 SemanticContext（Gate 语义与版本）"]
     FACTS["build_fact_sheet<br/>生成 FactSheet（引用证据的确定性事实）"]
     SKILLS["resolve_skills<br/>匹配 Skill 与适用触发条件"]
     SUFF["assess_sufficiency<br/>判断证据是否充分（Sufficiency）"]
     PROBE["run_probes<br/>受控 Cube/DuckDB Probe 只读补证"]
-    HISTORY["Historical Case Memory<br/>已复核案例 SQLite/FTS5（可选 tool）"]
+    HISTORY[("Historical Case Memory<br/>已复核案例 SQLite/FTS5（可选 tool）")]
     ANALYSIS["run_analysis<br/>LLM 生成 AnalysisClaim（候选解释）"]
     VALIDATE["validate_analysis<br/>校验引用、事实与结构（ValidationResult）"]
     REPORT["render_report<br/>生成 Markdown 与机器可读报告"]

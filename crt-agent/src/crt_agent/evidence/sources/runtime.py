@@ -253,7 +253,8 @@ class RuntimeEvidenceSource(EvidenceSource):
     ) -> tuple[list[EvidenceItem], list[CollectionIssue]]:
         if request.generator_manifest_path is None:
             return [], []
-        payload = await self._generator_manifest.read(request.generator_manifest_path)
+        payload = dict(await self._generator_manifest.read(request.generator_manifest_path))
+        payload.pop("injections", None)
         run_id = _dict_value(payload, "run_id")
         item = EvidenceItem.build(
             evidence_type=self.evidence_type,
