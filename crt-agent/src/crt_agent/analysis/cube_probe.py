@@ -88,15 +88,22 @@ class CubeProbeSampleMatcher:
             "response_contract": _sample_match_response_contract(),
         }
         system = (
-            "你是 CRT Cube Probe 样本语义审查器。"
+            "背景：该样本查询用于判断当前 Probe 是否值得进入人工审批和正式只读查询；"
+            "请结合 query、deterministic_schema_check、sample_schema 和 sample_rows_redacted "
+            "判断样本是否足以回答当前证据缺口。"
+            "你是 Cube Probe 样本语义审查器。"
             "只判断样本字段和内容是否足以回答当前 Probe 意图，不判断根因，不新增事实。"
             "身份类字段已脱敏。"
             "只输出一个 JSON 对象，不得输出 Markdown 代码块、前后说明或推理过程。"
             "顶层字段必须且仅可为：match_level、matched_aspects、"
             "mismatched_aspects、missing_fields、semantic_rationale、"
             "safe_to_request_approval。"
-            "match_level 只能是 high、medium 或 low；后四个数组字段必须是字符串数组。"
-            "low 或无法支持当前证据缺口时必须 safe_to_request_approval=false。"
+            "match_level 只能是 high、medium 或 low；"
+            "matched_aspects、mismatched_aspects、missing_fields 必须是字符串数组，"
+            "semantic_rationale 必须是字符串，safe_to_request_approval 必须是布尔值。"
+            "low 或无法支持当前证据缺口时必须 safe_to_request_approval=false；"
+            "safe_to_request_approval=true 只表示请求人工审批正式查询，"
+            "不代表自动执行或已有根因结论。"
             "严格遵循 response_contract.example 的对象形状。"
         )
         user = json.dumps(context, ensure_ascii=False, sort_keys=True)
@@ -192,7 +199,12 @@ class CubeProbeQueryGenerator:
             ),
         }
         system = (
-            "你是 CRT Cube Probe 查询生成器。"
+            "背景：当前需要生成一条受控只读 Cube Probe 查询，用来补齐 missing_evidence "
+            "中的具体证据缺口，而不是直接证明某个根因。"
+            "查询应选择回答该缺口所需的最小必要成员和范围，并受 capability、cube_meta "
+            "和当前 Case 的 target_dt 约束；只能使用真实存在的成员，"
+            "不要为了凑出结果而扩大查询范围或编造成员。"
+            "你是 Cube Probe 查询生成器。"
             "只能生成 Cube JSON Query，禁止生成 SQL。"
             "只能引用 capability.cube_names 中的 Cube 和 cube_meta 中存在的成员。"
             "必须使用 Case.target_dt 约束目标日期，limit 必须小于等于 capability.max_sample_rows。"

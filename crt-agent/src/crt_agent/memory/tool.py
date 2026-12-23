@@ -19,7 +19,7 @@ class HistoryMemoryTool:
     definition = ToolDefinition(
         name=HISTORY_TOOL_NAME,
         description=(
-            "Search previously reviewed CRT diagnostic cases when the current facts leave "
+            "Search previously reviewed warehouse diagnostic cases when the current facts leave "
             "multiple plausible explanations or when prior diagnostic checks could avoid "
             "repeating dead ends. Returned cases are analogies, not current evidence or facts. "
             "Never cite history case IDs as evidence_refs or fact_ids."

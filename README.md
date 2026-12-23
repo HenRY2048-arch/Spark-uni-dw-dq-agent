@@ -2,11 +2,9 @@
 
 # CRT｜CRT Spark Streaming-Batch Unified Data Warehouse Data Quality Gate Diagnosis Agent
 
-**建立在数据信任链上并提供外部数仓适配层的只读诊断 Agent。**
+**基于数仓侧采集的证据集与 Spark DataFrame 编写的数据质量门禁校验结果，供给只读的下游 Agent，并按需生成 Probe，由人工审批过后执行受控的 SQL 查询，辅助诊断结果生成。**
 
 **如果需要进行外部适配，详情说明请阅读 `crt-agent-adapter/README.md`。**
-
-Generator 生成主事件流与参考结果，Kafka 承载输入数据，Delta 提供批侧最终结果，Gate v2 判断数据能否被信任，CRT Agent 负责解释失败、整理缺证并在受控条件下补查证据。
 
 ![Apache Spark](https://img.shields.io/badge/Apache_Spark-3.5.3-E25A1C?logo=apachespark&logoColor=white)
 ![Delta Lake](https://img.shields.io/badge/Delta_Lake-3.2.1-00A8E1)
@@ -19,6 +17,39 @@ Generator 生成主事件流与参考结果，Kafka 承载输入数据，Delta �
 ![Cube Core](https://img.shields.io/badge/Cube_Core-1.8.34-6A35FF)
 ![DuckDB](https://img.shields.io/badge/DuckDB-1.5.6-FFF000?logo=duckdb&logoColor=black)
 ![License](https://img.shields.io/badge/License-MIT-yellow.svg)
+
+## 测试效果
+
+`Gate-only` 指只读数据质量门禁结果的 LLM 输出模式。
+`Full Agent` 指只读数据质量门禁结果、完整/不完整证据集和按需触发的受控 SQL 查询结果的 LLM 输出模式。
+四个场景各执行一次，均从空白基线开始。
+
+### 总览
+
+| 案例 | 注入 | Gate 结果 | Probe | Gate-only 摘要 | Full Agent 摘要 |
+|---|---|---|---|---|---|
+| 数据异常破坏/丢弃 | `drop=295`、`invalid_json=111`、`missing_field=100`、`invalid_enum=126`、`wrong_type=132` | `blocked` | 批准 `cube.consume_pairing_orphans` | 多个阻断项可能共同造成归因召回 0.941 | 批准 Probe 后看到 63 条未配对消费；无法区分进入缺失、键不一致或处理过滤 |
+| 重复数据回放 | `duplicate=957` | `pass` | 未触发 | 9 项全通过，未发现可支持故障 | 通过；指出已停 Spark-shell 可能造成实际血缘覆盖缺口 |
+| 数据时间严重乱序 | `chaos_out_of_order_events=2929` | `blocked`（`IV-1-03`，`orphan=129`） | 批准 `cube.consume_pairing_orphans` | 129 条 orphan 可能来自消费关联未命中 | 抽样分散在 11 小时；结合 2929 条乱序注入，提出进入晚于离开的候选解释 |
+
+### LLM 产出
+
+| 案例 | 产出类型 | Gate-only LLM | Full Agent LLM |
+|---|---|---|---|
+| 数据异常破坏/丢弃 | `评估` | Gate overall=blocked：IV-1-02有103条点击/互动无法回查曝光批次；IV-1-03 orphan=63且dwd_consume=741≠matched=724；IV-1-04有5个不可解析DISTINCT业务键；RC-2-01 matched=232/255、missing=15、recall≈0.941，均未达阈值。<br><br>DWS层IV-2-01/IV-2-03通过：曝光8068、点击945、消费741、互动215均与DWD计数一致，作者曝光加总8068=DWD曝光；RC-2-02为pass_with_limitations，max_rel_diff=0.5、null行=0而阈值rel_diff<=1e-9。 | 本次数据可信检查执行完整：目标日事件可读、曝光展开、漏斗总量和作者曝光汇总均通过；但点击互动回溯、内容消费配对、业务维度解析和归因对账存在阻断项，热度对账仅带限制通过，因此下游结果不能视为无限制可信。<br>限制：这是对权威检核结果的汇总评估，不是根因确认；对任务实际读取和写出数据的记录仍不完整，无法据此排除链路读取覆盖问题。<br><br>已批准的只读抽查显示，63条“未配对消费记录”（用户离开内容时，没有找到同一用户在同一会话中更早进入该内容的记录）分布在12个时段，涉及53个用户、60个会话、55个内容；最集中时段有10条。该样本只说明现象，不能单独解释原因。<br>限制：仅代表受控样本，不能外推到全量或据此判断迟到、缺失或键不一致；该检查已完成，不宜重复执行。 |
+| 数据异常破坏/丢弃 | `推测` | DWD层的103条不可回查曝光批次链接、63条orphan消费和5个不可解析业务键，可能共同导致verify/attribution仅matched=232/255、missing=15、recall≈0.941，未达match≥0.99；报告未给出这些计数间的行级重叠。 | 部分未配对消费记录可能来自进入记录未在目标日可用、同一用户会话内容的键不一致，或处理过程未保留可配对记录；现有事实尚不能在三者间区分。<br>限制：尚未获得可区分输入缺口、键不一致或处理过滤的进一步证据；不能推断上游业务为何产生异常数据。 |
+| 重复数据回放 | `评估` | Gate 报告整体状态为 pass，未发现可支持的故障判断：9 项检查全部通过，曝光展开 8433=Σitems，funnel 与 DWD 数量一致，归因 recall=1.0 且 missing=0，热度相对差异为 0。 | 九项数据可信检查均通过：曝光展开、点击互动溯源、消费配对、维度解析、漏斗与作者汇总守恒，以及归因和热度对账均有通过结果，未发现链路内部数量或解析异常。<br>限制：通过检查仅表示未发现对应运行正确性异常，不等于确认根因。<br><br>流批作业、校验、Gate 和 shell 的 Spark 应用均完成；实际血缘（本次任务实际读取和写出了哪些数据）覆盖 ODS 到 DWD、DWS、语义层及 verify，支持链路正常产出的解释。<br>限制：运行完成状态只支持产出过程，不单独证明所有未记录路径均不存在。 |
+| 重复数据回放 | `推测` | — | 现有事实不足以确认已停生产端未覆盖的输入输出不影响链路，完整血缘覆盖仍可能有缺口；证据包部分完整与 shell 生产端已停相符。<br>限制：缺少该生产端的实际输入输出记录，不能据此推断数据异常或作业失败。 |
+| 数据时间严重乱序 | `评估` | 本次 Gate run 总体为 blocked，唯一 blocked 项是 IV-1-03：leave=770、matched=641、orphan=129、dwd_consume=641，未满足 orphan=0 且 dwd_consume=matched 的阈值。<br><br>除 IV-1-03 外其余 Gate 均通过：曝光、点击、消费、互动在 DWS 漏斗中与 DWD 对齐，作者曝光加总与 DWD 一致，归因召回为 1.0 且 missing=0。 | 权威判定：本次数据可信检查运行完整，九项检查中仅内容消费配对检查未通过；770 条离开内容记录中 641 条找到更早的进入记录，129 条为未配对消费记录（离开内容时在同会话找不到更早进入该内容的记录），消费明细 641 条与匹配数一致，其余曝光、点击、互动、聚合守恒与对账检查均通过。<br>限制：Gate 结果是权威结论，仅说明检查项通过与阻断，不等同于具体成因确认。<br><br>已完成的只读抽样显示，129 条未配对记录分散在 11 个小时、涉及 109 个用户与 91 个内容，最集中时段仅 15 条；各 Spark 作业均为完成状态、维度解析检查通过。这削弱了集中在日界截断或单一键集中错配的解释，但样本只给汇总分布，仍无法区分进入缺失、乱序或配对键差异。<br>限制：抽样只覆盖未配对记录汇总分布，不含逐条配对键与时间顺序；作业完成不等于数据内容正确。 |
+| 数据时间严重乱序 | `推测` | 129 条 orphan 可能来自 leave 记录与可用曝光/消费批次之间的关联未命中，而已匹配的 641 条消费正常进入下游；该未命中单独触发了阻断。 | 候选解释之一：生成端运行记录显示本次注入 2929 条乱序事件，与未配对记录在 11 个小时内较均匀分布、覆盖大量用户和会话的特征相容，即进入事件存在但时间晚于离开事件；另一种可能是对应进入事件未落湖或被过滤。现有证据无法区分。<br>限制：乱序注入与未配对分布在时间范围上相容，但未建立逐条对应关系；不能据此排除进入事件缺失或配对键差异。 |
+
+### Full Agent 检查建议
+
+| 案例 | 检查建议 |
+|---|---|
+| 数据异常破坏/丢弃 | `inspect_record`：只读抽查明细记录（门禁 IV-1-02）：抽查无法回查曝光批次的点击和互动记录，核对用户、会话、批次三类业务键是否与曝光记录一致，以判断是关联键不一致还是曝光引用缺失。<br><br>`inspect_record`：只读抽查明细记录（门禁 IV-1-04）：抽查无法匹配内容维或用户维的业务键，确认是不存在的键值还是维表覆盖缺口，为维度解析阻断提供可核对样本。<br><br>`inspect_event_chain`：只读追踪事件链（门禁 RC-2-01）：追踪真值中有而数仓未接住的归因转化，沿事件链核对渠道与来源内容的关联记录，判断是事件链缺失还是关联遗漏。 |
+| 重复数据回放 | `inspect_lineage`：只读检查实际血缘（数据 ods.events；组件 Spark-shell）：只读核对已停生产端覆盖的输入输出范围，判断实际血缘缺口是否影响 ODS 等链路节点；不执行修复、重跑或补数。 |
+| 数据时间严重乱序 | `inspect_event_chain`：只读追踪事件链（门禁 IV-1-03；数据 ods.events, dwd.consume）：按未配对记录涉及的用户、会话和内容，查看其进入与离开事件的先后及是否存在，以区分进入事件存在但时间更晚与进入事件真正缺失或配对键不同。<br><br>`inspect_record`：只读抽查明细记录（门禁 IV-1-03；数据 kafka.content_events, ods.events）：核对未配对会话相关的进入事件在接入数据与落湖数据中的存在情况，判断接入环节是否漏掉进入事件，从而与纯配对先后或键差异区分。<br><br>`inspect_lineage`：只读检查实际血缘（数据 ods.events, dwd.consume；组件 Spark-shell, StreamApp）：实际血缘（本次任务实际读取和写出了哪些数据）证据因生产端已停止而不完整，核对接入到消费明细的实际读写覆盖，确认血缘缺口只是上报器收尾，而非处理缺口被掩盖。 |
 
 ## 以数据质量门禁诊断为主体
 
@@ -36,7 +67,7 @@ CRT Agent 不能覆盖前三层。它不会重算 Gate、修改 Delta、重跑 A
 ## 全链路概览
 
 ```mermaid
-flowchart TB
+flowchart LR
   subgraph INPUT["输入生成"]
     direction TB
     GEN["Generator<br/>生成主事件流并注入异常(可选)"]
@@ -476,31 +507,6 @@ uv run crt-agent resume <run_id> \
 ```text
 --probe-decision reject
 --probe-decision regenerate
-```
-
-## 核心数据与校验
-
-```mermaid
-flowchart TB
-  subgraph DATA["核心数据与校验层次"]
-    direction TB
-    RAW["raw/events<br/>解析前原始输入（可选 stream.role=raw；不进入主链）"]
-    ODS_E["ods/events<br/>契约解析后的事件证据，保留嵌套 items"]
-    ODS_T["ods/groundtruth<br/>参考结果，仅用于结果对账"]
-    DIM["DIM 维表<br/>dim/user、dim/item、dim/edge"]
-    DWD["DWD 明细<br/>事件展开、成对匹配与规范化明细"]
-    DWS["DWS 主题聚合<br/>11 张主题聚合表（实体、分组、时间维度）"]
-    VERIFY["Verify<br/>参考结果对账与流批一致性对账"]
-    GATE["Gate v2<br/>数据就绪、不变量/跨层守恒与独立来源对账"]
-    ODS_E --> DIM
-    ODS_E --> DWD
-    DIM --> DWD
-    DWD --> DWS
-    ODS_T --> VERIFY
-    DWD --> VERIFY
-    DWS --> VERIFY
-    VERIFY --> GATE
-  end
 ```
 
 Gate v2 当前九条规则：
