@@ -154,7 +154,10 @@ infra/seaweedfs/s3.json
 !constraints.txt
 !**/constraints.txt
 docs/
-project_specs/
+project_specs/*
+!project_specs/overall_spec/
+project_specs/overall_spec/*
+!project_specs/overall_spec/Full_Observation_Runbook.md
 *.ipynb
 
 # ---- Generated reports and local exports ----

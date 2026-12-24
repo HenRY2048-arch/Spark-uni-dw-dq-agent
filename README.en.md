@@ -23,6 +23,7 @@
 `Gate-only` refers to the LLM output mode that reads only the Data Quality Gate result.
 `Full Agent` refers to the LLM output mode that reads the Data Quality Gate result, the complete/partial evidence bundle, and controlled SQL query results when needed.
 Taking the two cases from the test results as examples, both cases triggered and executed controlled SQL queries.
+This aims to illustrate the performance differences of LLMs in this system.
 
 ### LLM Outputs
 
